@@ -40,6 +40,7 @@ class SaleItem extends Model
         'line_cost',
         'returned_quantity',
         'price_overridden',
+        'discount_percent',
     ];
 
     protected function casts(): array
@@ -56,6 +57,7 @@ class SaleItem extends Model
             'line_cost' => 'decimal:2',
             'returned_quantity' => QuantityCast::class,
             'price_overridden' => 'boolean',
+            'discount_percent' => 'decimal:2',
             'is_custom' => 'boolean',
             'custom_price' => 'decimal:2',
         ];

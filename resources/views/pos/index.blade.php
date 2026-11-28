@@ -132,6 +132,26 @@
                         </div>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
+                        @if ($permissions['discount'] ?? false)
+                            <div class="flex flex-wrap items-center gap-1.5" id="pos-discount-control">
+                                <label for="pos-discount-select" class="text-[11px] font-bold uppercase tracking-wider text-mz-text-secondary">Mayoreo / Descuento</label>
+                                <select id="pos-discount-select" aria-label="Mayoreo / Descuento" class="mz-select h-8 py-1 text-xs font-semibold">
+                                    <option value="">Seleccionar opción...</option>
+                                    <option value="10">Mecánico 10%</option>
+                                    <option value="7">Cliente frecuente 7%</option>
+                                    <option value="5">Cliente 5%</option>
+                                    <option value="custom">Escribir porcentaje personalizado...</option>
+                                    <option value="0">Sin descuento / Quitar %</option>
+                                </select>
+                                <div id="pos-discount-custom" class="hidden items-center gap-1">
+                                    <input id="pos-discount-custom-value" type="number" min="0.01" max="100" step="0.01" inputmode="decimal" aria-label="Porcentaje personalizado" class="h-8 w-16 rounded-md border border-mz-border-light bg-mz-bg-primary px-2 text-right text-xs font-bold tabular-nums text-mz-text-primary focus:border-mz-accent-primary focus:outline-none focus:ring-2 focus:ring-mz-accent-primary/25">
+                                    <span class="text-xs font-bold text-mz-text-secondary">%</span>
+                                    <button type="button" id="pos-discount-custom-apply" class="inline-flex h-8 items-center rounded-md border border-mz-accent-primary/40 bg-mz-accent-primary/10 px-2 text-xs font-bold text-mz-accent-primary transition-colors hover:bg-mz-accent-primary/20">Aplicar</button>
+                                    <button type="button" id="pos-discount-custom-cancel" aria-label="Cancelar porcentaje personalizado" class="inline-flex h-8 items-center rounded-md border border-mz-border px-2 text-xs font-bold text-mz-text-secondary transition-colors hover:bg-mz-bg-surface-2">Cancelar ✕</button>
+                                </div>
+                                <p id="pos-discount-notice" hidden class="w-full text-[11px] font-semibold text-mz-warning" role="status"></p>
+                            </div>
+                        @endif
                         @if ($permissions['cash'])
                             <button type="button" data-cash-open="in"
                                     class="inline-flex items-center gap-1.5 rounded-md border border-mz-success/30 bg-mz-success/10 px-3 py-1.5 text-xs font-bold text-mz-success transition-colors hover:bg-mz-success/20">
@@ -154,6 +174,9 @@
                     <table id="pos-cart-table" class="min-w-full divide-y divide-mz-border text-sm">
                         <thead class="sticky top-0 z-10 h-12 bg-mz-bg-surface-2 pos-night:bg-slate-900">
                             <tr class="text-left text-[11px] tracking-wide text-mz-text-primary uppercase [&>th]:font-extrabold">
+                                <th scope="col" class="px-4 py-3 text-center">
+                                    <input id="pos-select-all" type="checkbox" aria-label="Seleccionar todos los renglones para descuento" class="size-4 accent-orange-700">
+                                </th>
                                 <th scope="col" class="px-4 py-3">Foto</th>
                                 <th scope="col" class="px-4 py-3">Código</th>
                                 <th scope="col" class="px-4 py-3">Producto</th>
@@ -172,7 +195,7 @@
                         <!-- Estado vacío del carrito -->
                         <tbody id="pos-empty">
                             <tr>
-                                <td id="pos-empty-cell" colspan="10" class="px-5 py-6 text-center h-full" style="vertical-align: middle; box-sizing: border-box;">
+                                <td id="pos-empty-cell" colspan="11" class="px-5 py-6 text-center h-full" style="vertical-align: middle; box-sizing: border-box;">
                                     <div class="mx-auto flex size-16 items-center justify-center rounded-2xl bg-orange-500/10 text-mz-accent-primary ring-8 ring-orange-500/5">
                                         <x-icon name="cart" class="size-8" />
                                     </div>

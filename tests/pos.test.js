@@ -106,7 +106,14 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
                 if (selector === 'input, textarea, select' && ['INPUT', 'TEXTAREA', 'SELECT'].includes(this.tagName)) return this;
                 return null;
             },
-            querySelector() { return null; },
+            querySelector(selector) {
+                if (selector === '[data-action="discount-select"]' && this.innerHTML.includes('data-action="discount-select"')) {
+                    return this.discountCheckbox ??= Object.assign(element('INPUT'), {
+                        dataset: { action: 'discount-select', index: this.dataset.cartRow },
+                    });
+                }
+                return null;
+            },
             querySelectorAll() { return []; },
             matches(selector) { return selector === '[data-product-thumbnail]' && this.dataset.productThumbnail !== undefined; },
             setAttribute(name, value) { this[name] = value; },
@@ -122,7 +129,8 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
     };
     for (const id of ('pos-config pos-search pos-results pos-cart-table pos-cart-body pos-empty pos-empty-cell pos-cart-store2-heading pos-items-count pos-total '
         + 'product-image-dialog product-image-preview product-image-title product-image-error product-image-close '
-        + 'pos-wholesale pos-error pending-banner payment-dialog payment-amount payment-total payment-change payment-error '
+        + 'pos-wholesale pos-discount-select pos-discount-custom pos-discount-custom-value pos-discount-custom-apply pos-discount-custom-cancel pos-discount-notice pos-select-all '
+        + 'pos-error pending-banner payment-dialog payment-amount payment-total payment-change payment-error '
         + 'payment-confirm payment-method payment-amount-group cash-dialog cash-type cash-title cash-error start-day-dialog '
         + 'custom-product-dialog custom-product-form custom-product-name custom-product-price custom-product-quantity '
         + 'custom-product-error pos-charge pos-pending pos-new-sale pos-clear '
@@ -192,7 +200,7 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
         },
     });
     get('pos-config').textContent = JSON.stringify({
-        permissions: { wholesale: true, price_edit: true, tickets_own: canPrint }, csrf: 'test', lastSale,
+        permissions: { wholesale: true, discount: true, price_edit: true, tickets_own: canPrint }, csrf: 'test', lastSale,
         routes: { search: '/search', store: '/store', show: '/sale/__SALE__', charge: '/sale/__SALE__/charge', pending: '/pending',
             dayList: '/day-sales', ticket: '/ticket/__SALE__', ticketData: ticket ? '/ticket-data/__SALE__' : undefined },
     });
@@ -265,9 +273,22 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
             return input;
         },
         async selectCartRow(index) {
-            const row = element('TR');
-            row.dataset.cartRow = String(index);
-            await get('pos-cart-body').emit('click', { target: row });
+            const cart = get('pos-cart-body');
+            await cart.emit('click', { target: cart.children[index] });
+        },
+        async selectDiscount(index, checked = true) {
+            const cart = get('pos-cart-body');
+            const checkbox = cart.children[index].querySelector('[data-action="discount-select"]');
+            checkbox.checked = checked;
+            await cart.emit('change', { target: checkbox });
+        },
+        async chooseDiscount(value) {
+            get('pos-discount-select').value = value;
+            await get('pos-discount-select').emit('change');
+        },
+        async customDiscount(value) {
+            get('pos-discount-custom-value').value = value;
+            await get('pos-discount-custom-value').emit('keydown', { key: 'Enter' });
         },
         async custom(name, price) {
             get('custom-product-name').value = name;
@@ -884,6 +905,141 @@ test('manual price and removing a line clear the selected wholesale line', async
     assert.equal(ui.get('pos-wholesale').disabled, true);
 });
 
+test('row clicks and checkboxes stay in sync and only selected lines receive a discount', async () => {
+    const products = [
+        { id: 7, name: 'Aceite', price: 100, wholesale_price: 80, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+        { id: 9, name: 'Casco', price: 50, wholesale_price: 40, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+    ];
+    const ui = await pos({ products });
+    await ui.scan();
+    await ui.search(1);
+    assert.equal(ui.get('pos-total').textContent, '$150.00');
+
+    const [first, second] = ui.get('pos-cart-body').children;
+    const checkbox = first.querySelector('[data-action="discount-select"]');
+    await ui.selectCartRow(0);
+    assert.equal(checkbox.checked, true);
+    assert.equal(first.dataset.selected, 'true');
+    assert.equal(ui.get('pos-select-all').indeterminate, true);
+
+    await ui.selectCartRow(0);
+    assert.equal(checkbox.checked, false);
+    assert.equal(first.dataset.selected, 'false');
+    await ui.selectCartRow(0);
+    await ui.selectDiscount(1);
+    assert.equal(second.dataset.selected, 'true');
+    assert.equal(ui.get('pos-select-all').checked, true);
+    await ui.selectDiscount(1, false);
+    assert.equal(second.dataset.selected, 'false');
+
+    await ui.chooseDiscount('10');
+    assert.equal(ui.get('pos-total').textContent, '$140.00');
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /-10% Mayoreo/);
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /\$100\.00/);
+    assert.doesNotMatch(ui.get('pos-cart-body').children[1].innerHTML, /Mayoreo/);
+    assert.equal(ui.get('pos-discount-select').value, '');
+
+    await ui.get('pos-pending').click();
+    assert.deepEqual(ui.requests[0].payload.items.map(({ discount_percent }) => discount_percent), [10, null]);
+});
+
+test('applying a discount without selected lines shows the exact notice and resets the dropdown', async () => {
+    const ui = await pos();
+    await ui.scan();
+    await ui.chooseDiscount('7');
+    assert.equal(ui.get('pos-discount-notice').textContent, 'Selecciona al menos un producto del ticket para aplicar el descuento');
+    assert.equal(ui.get('pos-discount-notice').hidden, false);
+    assert.equal(ui.get('pos-discount-select').value, '');
+    assert.equal(ui.get('pos-total').textContent, '$100.00');
+});
+
+test('a custom percent stacks on wholesale and the select-all checkbox covers every eligible line', async () => {
+    const products = [
+        { id: 7, name: 'Aceite', price: 100, wholesale_price: 80, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+        { id: 9, name: 'Casco', price: 50, wholesale_price: 40, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+    ];
+    const ui = await pos({ products });
+    await ui.scan();
+    await ui.selectCartRow(0);
+    ui.get('pos-wholesale').checked = true;
+    await ui.get('pos-wholesale').emit('change');
+    assert.equal(ui.get('pos-total').textContent, '$80.00');
+
+    await ui.selectDiscount(0);
+    await ui.chooseDiscount('custom');
+    assert.equal(ui.get('pos-discount-custom').classList.contains('hidden'), false);
+    await ui.customDiscount('7.5');
+    assert.equal(ui.get('pos-total').textContent, '$74.00');
+    assert.equal(ui.get('pos-wholesale').checked, true);
+    assert.equal(ui.get('pos-wholesale').disabled, false);
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /-7\.5% Mayoreo/);
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /\$80\.00/);
+
+    await ui.search(1);
+    ui.get('pos-select-all').checked = true;
+    await ui.get('pos-select-all').emit('change');
+    await ui.chooseDiscount('5');
+    assert.equal(ui.get('pos-total').textContent, '$123.50');
+    await ui.get('pos-pending').click();
+    assert.deepEqual(ui.requests[0].payload.items.map(({ discount_percent, wholesale }) => [discount_percent, wholesale]), [
+        [5, true], [5, false],
+    ]);
+});
+
+test('canceling a custom percent leaves the line untouched and Esc resets the dropdown', async () => {
+    const ui = await pos();
+    await ui.scan();
+    await ui.selectDiscount(0);
+
+    await ui.chooseDiscount('custom');
+    ui.get('pos-discount-custom-value').value = '35';
+    await ui.get('pos-discount-custom-cancel').click();
+    assert.equal(ui.get('pos-discount-custom').classList.contains('hidden'), true);
+    assert.equal(ui.get('pos-discount-custom-value').value, '');
+    assert.equal(ui.get('pos-discount-select').value, '');
+    assert.equal(ui.get('pos-total').textContent, '$100.00');
+
+    await ui.chooseDiscount('custom');
+    ui.get('pos-discount-custom-value').value = '40';
+    await ui.get('pos-discount-custom-value').emit('keydown', { key: 'Escape' });
+    assert.equal(ui.get('pos-discount-custom').classList.contains('hidden'), true);
+    assert.equal(ui.get('pos-discount-custom-value').value, '');
+    assert.equal(ui.get('pos-discount-select').value, '');
+    assert.equal(ui.get('pos-total').textContent, '$100.00');
+});
+
+test('quitting a discount restores the active base without disabling wholesale', async () => {
+    const ui = await pos();
+    await ui.scan();
+    await ui.selectCartRow(0);
+    ui.get('pos-wholesale').checked = true;
+    await ui.get('pos-wholesale').emit('change');
+
+    await ui.selectDiscount(0);
+    await ui.chooseDiscount('10');
+    assert.equal(ui.get('pos-total').textContent, '$72.00');
+
+    await ui.selectDiscount(0);
+    await ui.chooseDiscount('0');
+    assert.equal(ui.get('pos-total').textContent, '$80.00');
+    assert.equal(ui.get('pos-wholesale').checked, true);
+    assert.doesNotMatch(ui.get('pos-cart-body').children[0].innerHTML, /Mayoreo/);
+    await ui.get('pos-pending').click();
+    assert.deepEqual(ui.requests[0].payload.items.map(({ discount_percent, wholesale }) => [discount_percent, wholesale]), [
+        [null, true],
+    ]);
+});
+
+test('a pending sale reopens with its discount badge and the discount control locked', async () => {
+    const ui = await pos({ pending: {
+        id: 41, total: 93, payment_method: 'cash',
+        items: [{ product_id: 7, name: 'Aceite', unit_price: 93, discount_percent: 7, quantity: 1, tax_rate: 0 }],
+    } });
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /-7% Mayoreo/);
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /\$100\.00/);
+    assert.equal(ui.get('pos-discount-select').disabled, true);
+});
+
 test('scrolling appends the next page once and keeps later rows selectable at catalog price', async () => {
     const first = { id: 7, name: 'Casco abierto', price: 100, wholesale_price: 80 };
     const later = { ...first, id: 8, name: 'Casco integral', store_2_stock: '3.000' };
@@ -1079,16 +1235,16 @@ for (const store2 of [null, '', '0.000', '12.000']) {
         assert.match(row, />Foco LED completo<\/td>/);
         assert.match(row, />Motor &amp; luces<\/td>/);
         assert.match(row, />8<\/td>/);
-        assert.equal([...row.matchAll(/<td\b/g)].length, showStore2 ? 11 : 10);
+        assert.equal([...row.matchAll(/<td\b/g)].length, showStore2 ? 12 : 11);
         assert.equal(ui.get('pos-cart-store2-heading').hidden, !showStore2);
-        assert.equal(ui.get('pos-empty-cell').colSpan, showStore2 ? 11 : 10);
+        assert.equal(ui.get('pos-empty-cell').colSpan, showStore2 ? 12 : 11);
         assert.equal(ui.get('pos-total').textContent, '$325.00');
         const remove = ui.element('BUTTON');
         remove.dataset = { action: 'remove', index: '0' };
         await ui.get('pos-cart-body').emit('click', { target: remove });
         assert.equal(ui.get('pos-cart-body').children.length, 0);
         assert.equal(ui.get('pos-cart-store2-heading').hidden, true);
-        assert.equal(ui.get('pos-empty-cell').colSpan, 10);
+        assert.equal(ui.get('pos-empty-cell').colSpan, 11);
         assert.equal(ui.get('pos-cart-table').classList.contains('h-full'), true);
     });
 }

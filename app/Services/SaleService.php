@@ -25,7 +25,7 @@ class SaleService
     /**
      * Create a paid or pending sale from the POS cart.
      *
-     * @param  array{items: array<int, array{product_id?: int, quantity: int|float|string, unit_price?: float|null, wholesale?: bool, is_custom?: bool, custom_name?: string, custom_price?: float}>, status?: string, amount_paid?: float|null, idempotency_key: string, notes?: string|null, payment_method?: string}  $data
+     * @param  array{items: array<int, array{product_id?: int, quantity: int|float|string, unit_price?: float|null, wholesale?: bool, discount_percent?: float|null, is_custom?: bool, custom_name?: string, custom_price?: float}>, status?: string, amount_paid?: float|null, idempotency_key: string, notes?: string|null, payment_method?: string}  $data
      */
     public function create(User $user, array $data): Sale
     {
@@ -213,6 +213,9 @@ class SaleService
                     ? (float) $item['unit_price']
                     : null,
                 'wholesale' => (bool) ($item['wholesale'] ?? false),
+                'discount_percent' => isset($item['discount_percent']) && is_numeric($item['discount_percent'])
+                    ? round((float) $item['discount_percent'], 2)
+                    : null,
             ];
         }
 
@@ -292,6 +295,7 @@ class SaleService
                     'line_total' => $amounts['line_total'],
                     'line_cost' => 0.0,
                     'price_overridden' => false,
+                    'discount_percent' => null,
                 ];
 
                 continue;
@@ -333,15 +337,27 @@ class SaleService
                 }
             }
 
+            $discountPercent = $item['discount_percent'] ?? null;
+            $discountPercent = $discountPercent !== null && $discountPercent > 0 ? round((float) $discountPercent, 2) : null;
+
+            if ($discountPercent !== null && ! $user->can('pos.discount')) {
+                throw ValidationException::withMessages(["items.{$index}.discount_percent" => 'No tienes permiso para aplicar descuentos.']);
+            }
+
             $pricing = $this->pricing->resolveUnitPrice(
                 $product,
                 $user,
                 (bool) ($item['wholesale'] ?? false),
                 $item['unit_price'] ?? null,
             );
+            // El % se aplica sobre la base activa autorizada: manual, mayoreo o catálogo.
+            $unitPrice = $discountPercent !== null
+                ? $this->pricing->applyDiscount((float) $pricing['unit_price'], $discountPercent)
+                : $pricing['unit_price'];
+            $priceOverridden = $pricing['overridden'];
 
             $amounts = $this->pricing->lineAmounts(
-                $pricing['unit_price'],
+                $unitPrice,
                 $item['quantity'],
                 (float) $product->tax_rate,
             );
@@ -362,14 +378,15 @@ class SaleService
                 'barcode' => $product->barcode,
                 'category_name' => $product->category?->name,
                 'quantity' => $item['quantity'],
-                'unit_price' => $pricing['unit_price'],
+                'unit_price' => $unitPrice,
+                'discount_percent' => $discountPercent,
                 'cost_price' => (float) $product->cost,
                 'tax_rate' => (float) $product->tax_rate,
                 'line_subtotal' => $amounts['line_subtotal'],
                 'tax_amount' => $amounts['tax_amount'],
                 'line_total' => $amounts['line_total'],
                 'line_cost' => round((float) $product->cost * $item['quantity'], 2),
-                'price_overridden' => $pricing['overridden'],
+                'price_overridden' => $priceOverridden,
             ];
         }
 

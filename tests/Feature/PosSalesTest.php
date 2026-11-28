@@ -599,6 +599,104 @@ class PosSalesTest extends TestCase
         $this->assertDatabaseHas('sale_items', ['product_id' => $regularProduct->id, 'unit_price' => 50]);
     }
 
+    public function test_selective_discount_stacks_on_wholesale_and_authorized_manual_prices(): void
+    {
+        $discounted = $this->createProduct(['sku' => 'DES-001', 'barcode' => '7500000000003', 'price' => 100, 'wholesale_price' => 80]);
+        $regular = $this->createProduct(['sku' => 'REG-002', 'barcode' => '7500000000004', 'price' => 50]);
+
+        $this->actingAs($this->employee(['pos.discount', 'pos.wholesale', 'pos.price.edit']))
+            ->postJson(route('pos.sales.store'), [
+                'idempotency_key' => 'discount-selective',
+                'status' => 'paid',
+                'amount_paid' => 110,
+                'items' => [
+                    ['product_id' => $discounted->id, 'quantity' => 1, 'discount_percent' => 10, 'wholesale' => true],
+                    ['product_id' => $regular->id, 'quantity' => 1, 'discount_percent' => 5, 'unit_price' => 40],
+                ],
+            ])
+            ->assertOk()
+            ->assertJsonPath('sale.total', 110);
+
+        $this->assertDatabaseHas('sale_items', ['product_id' => $discounted->id, 'unit_price' => 72, 'discount_percent' => 10]);
+        $this->assertDatabaseHas('sale_items', ['product_id' => $regular->id, 'unit_price' => 38, 'discount_percent' => 5, 'price_overridden' => 1]);
+    }
+
+    public function test_discount_uses_only_authorized_bases(): void
+    {
+        $product = $this->createProduct(['sku' => 'DES-004', 'barcode' => '7500000000007', 'price' => 100, 'wholesale_price' => 80]);
+
+        $this->actingAs($this->employee(['pos.discount']))
+            ->postJson(route('pos.sales.store'), [
+                'idempotency_key' => 'discount-unauthorized-bases',
+                'status' => 'paid',
+                'amount_paid' => 90,
+                'items' => [['product_id' => $product->id, 'quantity' => 1, 'discount_percent' => 10, 'wholesale' => true, 'unit_price' => 1]],
+            ])
+            ->assertOk()
+            ->assertJsonPath('sale.total', 90);
+
+        $this->assertDatabaseHas('sale_items', ['product_id' => $product->id, 'unit_price' => 90, 'discount_percent' => 10, 'price_overridden' => 0]);
+    }
+
+    public function test_zero_discount_is_normalized_to_null_without_requiring_permission(): void
+    {
+        $product = $this->createProduct(['sku' => 'DES-005', 'barcode' => '7500000000008', 'price' => 100]);
+
+        $this->actingAs($this->employee())
+            ->postJson(route('pos.sales.store'), [
+                'idempotency_key' => 'discount-zero',
+                'status' => 'paid',
+                'amount_paid' => 100,
+                'items' => [['product_id' => $product->id, 'quantity' => 1, 'discount_percent' => 0]],
+            ])
+            ->assertOk()
+            ->assertJsonPath('sale.total', 100);
+
+        $this->assertDatabaseHas('sale_items', ['product_id' => $product->id, 'unit_price' => 100, 'discount_percent' => null]);
+    }
+
+    public function test_discount_without_permission_is_rejected(): void
+    {
+        $product = $this->createProduct(['sku' => 'DES-002', 'barcode' => '7500000000005']);
+
+        $this->actingAs($this->employee())
+            ->postJson(route('pos.sales.store'), [
+                'idempotency_key' => 'discount-no-permission',
+                'status' => 'paid',
+                'items' => [['product_id' => $product->id, 'quantity' => 1, 'discount_percent' => 10]],
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('items.0.discount_percent');
+
+        $this->assertDatabaseCount('sales', 0);
+    }
+
+    public function test_pending_sale_keeps_discount_for_reopening_and_the_thermal_ticket(): void
+    {
+        $product = $this->createProduct(['sku' => 'DES-003', 'barcode' => '7500000000006', 'price' => 100]);
+        $employee = $this->employee(['pos.discount', 'pos.tickets.print.own']);
+
+        $this->actingAs($employee)->postJson(route('pos.sales.store'), [
+            'idempotency_key' => 'discount-pending',
+            'status' => 'pending',
+            'items' => [['product_id' => $product->id, 'quantity' => 1, 'discount_percent' => 7]],
+        ])->assertOk();
+
+        $sale = Sale::query()->firstOrFail();
+
+        $this->actingAs($employee)->getJson(route('pos.sales.show', $sale))
+            ->assertOk()
+            ->assertJsonPath('sale.items.0.discount_percent', 7)
+            ->assertJsonPath('sale.items.0.unit_price', 93);
+
+        $ticket = $this->getJson(route('pos.sales.ticketData', $sale))
+            ->assertOk()
+            ->assertJsonPath('sale.items.0.discount_percent', 7)
+            ->assertJsonPath('sale.items.0.unit_price', 93);
+
+        $this->assertStringContainsString('-7% Mayoreo', $ticket->json('ticket_html'));
+    }
+
     public function test_sale_cannot_exceed_available_stock(): void
     {
         $employee = $this->employee();

@@ -91,6 +91,7 @@ export function formatearTicket({ business, ticket, sale }) {
         }
         if (ticket.show_sku && clean(item.sku)) detail(`SKU: ${item.sku}`);
         if (ticket.show_unit_price) detail(`${money(item.unit_price)} ${kit ? 'por paquete' : 'por unidad'}`);
+        if (Number(item.discount_percent) > 0) detail(`-${Number(item.discount_percent)}% Mayoreo`);
         if (bulk) detail('A granel');
         else if (kit && !ticket.show_unit_price) detail('Paquete');
         if (Number(item.returned_quantity) > 0) {

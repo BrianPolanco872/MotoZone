@@ -26,6 +26,7 @@ class StoreSaleRequest extends FormRequest
                 'quantity' => $item['quantity'] ?? null,
                 'unit_price' => isset($item['unit_price']) && is_numeric($item['unit_price']) ? (float) $item['unit_price'] : null,
                 'wholesale' => filter_var($item['wholesale'] ?? false, FILTER_VALIDATE_BOOLEAN),
+                'discount_percent' => isset($item['discount_percent']) && is_numeric($item['discount_percent']) && (float) $item['discount_percent'] > 0 ? (float) $item['discount_percent'] : null,
                 'is_custom' => filter_var($item['is_custom'] ?? false, FILTER_VALIDATE_BOOLEAN),
                 'custom_name' => $item['custom_name'] ?? null,
                 'custom_price' => isset($item['custom_price']) && is_numeric($item['custom_price']) ? (float) $item['custom_price'] : null,
@@ -58,6 +59,7 @@ class StoreSaleRequest extends FormRequest
             }],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'items.*.wholesale' => ['boolean'],
+            'items.*.discount_percent' => ['nullable', 'numeric', 'min:0.01', 'max:100'],
             'status' => ['required', Rule::in(['paid', 'pending'])],
             'amount_paid' => ['nullable', 'numeric', 'min:0'],
             'payment_method' => ['nullable', 'string', 'in:cash,card,transfer,mixed'],
@@ -77,6 +79,7 @@ class StoreSaleRequest extends FormRequest
             'items.*.quantity.min' => 'La cantidad debe ser mayor a cero.',
             'items.*.custom_name.max' => 'El nombre no puede exceder los 255 caracteres.',
             'items.*.custom_price.min' => 'El precio debe ser mayor a cero.',
+            'items.*.discount_percent.max' => 'El descuento no puede superar el 100%.',
             'amount_paid.min' => 'El pago no puede ser negativo.',
             'idempotency_key.required' => 'No se pudo identificar la venta. Recarga la página e inténtalo de nuevo.',
         ];

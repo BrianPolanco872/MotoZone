@@ -350,3 +350,9 @@ plan-pos-mayoreo-por-renglon-01 -> implementa_feature -> feature-pos-mayoreo-por
 plan-pos-mayoreo-por-renglon-01 -> se_apoya_en -> plan-pos-vista-amplia-existencias-01
 plan-pos-mayoreo-por-renglon-01 -> implementado_por -> fix-pos-mayoreo-por-renglon-01
 fix-pos-mayoreo-por-renglon-01 -> implementa_feature -> feature-pos-mayoreo-por-renglon-01
+feature-pos-descuentos-selectivos-01 -> implemented_by_plan -> plan-pos-descuentos-selectivos-01
+plan-pos-descuentos-selectivos-01 -> implementa_feature -> feature-pos-descuentos-selectivos-01
+plan-pos-descuentos-selectivos-01 -> se_apoya_en -> plan-pos-mayoreo-por-renglon-01
+plan-pos-descuentos-selectivos-01 -> requiere_permiso -> permiso-pos-discount
+plan-pos-descuentos-selectivos-01 -> implementado_por -> fix-pos-descuentos-selectivos-01
+fix-pos-descuentos-selectivos-01 -> implementa_feature -> feature-pos-descuentos-selectivos-01

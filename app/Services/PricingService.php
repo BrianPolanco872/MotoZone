@@ -40,6 +40,14 @@ class PricingService
     }
 
     /**
+     * Apply a selective discount to the active unit price (manual, wholesale or catalog).
+     */
+    public function applyDiscount(float $unitPrice, float $percent): float
+    {
+        return round($unitPrice * (1 - max(0, min(100, $percent)) / 100), 2);
+    }
+
+    /**
      * Split a tax-inclusive line total into subtotal and tax.
      *
      * @return array{line_total: float, line_subtotal: float, tax_amount: float}

@@ -124,6 +124,7 @@ class PosController extends Controller
                     'warehouse_stock' => $item->product?->warehouse_stock,
                     'store_2_stock' => $item->product?->store_2_stock,
                     'unit_price' => (float) $item->unit_price,
+                    'discount_percent' => $item->discount_percent === null ? null : (float) $item->discount_percent,
                     'sale_mode' => $item->sale_mode ?? Product::MODE_UNIT,
                     'kit_deduct_components' => (bool) ($item->inventory_snapshot['kit_deduct_components'] ?? false),
                     'quantity' => $item->quantity,

@@ -160,13 +160,13 @@ class PosAccessTest extends TestCase
         $this->assertStringContainsString('min-height: 388px', $viewport->getAttribute('style'));
         $this->assertStringNotContainsString('max-height', $viewport->getAttribute('style'));
         $this->assertStringContainsString('overflow: auto', $viewport->getAttribute('style'));
-        $emptyCell = $xpath->query('//tbody[@id="pos-empty"]/tr/td[@id="pos-empty-cell"][@colspan="10"]')->item(0);
+        $emptyCell = $xpath->query('//tbody[@id="pos-empty"]/tr/td[@id="pos-empty-cell"][@colspan="11"]')->item(0);
         $this->assertInstanceOf(DOMElement::class, $emptyCell);
         $this->assertStringContainsString('h-full', $emptyCell->getAttribute('class'));
         $this->assertStringContainsString('vertical-align: middle', $emptyCell->getAttribute('style'));
         $headers = $xpath->query('//tbody[@id="pos-cart-body"]/preceding-sibling::thead/tr/th');
         $this->assertSame([
-            'Foto', 'Código', 'Producto', 'Categoría', 'Precio unitario', 'Cantidad', 'Importe',
+            '', 'Foto', 'Código', 'Producto', 'Categoría', 'Precio unitario', 'Cantidad', 'Importe',
             'Existencia en tienda', 'Existencia en bodega', 'Existencia Tienda 2', 'Quitar',
         ], array_map(fn (DOMElement $header): string => trim($header->textContent), iterator_to_array($headers)));
         $store2Heading = $xpath->query('//th[@id="pos-cart-store2-heading"]')->item(0);

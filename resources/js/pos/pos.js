@@ -23,6 +23,13 @@ if (configElement) {
     const imageError = document.getElementById('product-image-error');
     let imageTrigger = null;
     const wholesaleToggle = document.getElementById('pos-wholesale');
+    const discountSelect = document.getElementById('pos-discount-select');
+    const discountCustom = document.getElementById('pos-discount-custom');
+    const discountCustomValue = document.getElementById('pos-discount-custom-value');
+    const discountCustomApply = document.getElementById('pos-discount-custom-apply');
+    const discountCustomCancel = document.getElementById('pos-discount-custom-cancel');
+    const discountNotice = document.getElementById('pos-discount-notice');
+    const selectAllDiscount = document.getElementById('pos-select-all');
     const errorBox = document.getElementById('pos-error');
     const reopenDayBtn = document.getElementById('pos-reopen-day');
     const pendingBanner = document.getElementById('pending-banner');
@@ -420,23 +427,128 @@ if (configElement) {
         wholesaleToggle.disabled = !permissions.wholesale || pendingSaleId !== null || !eligible;
     };
 
-    const selectCartItem = (index) => {
-        if (!items[index]) {
+    const formatPercent = (value) => String(Number(value));
+
+    const hideDiscountNotice = () => {
+        if (!discountNotice) {
+            return;
+        }
+        discountNotice.textContent = '';
+        discountNotice.hidden = true;
+    };
+
+    const showDiscountNotice = (message) => {
+        if (!discountNotice) {
+            showError(message);
+            return;
+        }
+        discountNotice.textContent = message;
+        discountNotice.hidden = false;
+    };
+
+    const toggleCustomDiscount = (visible) => {
+        if (!discountCustom) {
+            return;
+        }
+        discountCustom.classList.toggle('hidden', !visible);
+        discountCustom.classList.toggle('flex', visible);
+        if (visible) {
+            discountCustomValue?.focus();
+        }
+    };
+
+    const cancelCustomDiscount = () => {
+        if (discountCustomValue) {
+            discountCustomValue.value = '';
+        }
+        toggleCustomDiscount(false);
+        if (discountSelect) {
+            discountSelect.value = '';
+        }
+    };
+
+    // El precio base excluye el % ya aplicado, para que quitarlo o cambiarlo no acumule descuentos.
+    const undiscountedPrice = (item) => round(item.manual_price ?? (item.wholesale ? item.wholesale_price : null) ?? item.price ?? item.unit_price);
+    const basePrice = (item) => item.discount_percent > 0 && item.discount_percent < 100
+        ? round(item.unit_price / (1 - item.discount_percent / 100))
+        : undiscountedPrice(item);
+
+    const discountEligible = (item) => Boolean(item) && !item.is_custom && pendingSaleId === null;
+    const canSelectDiscount = (item) => permissions.discount && discountEligible(item);
+
+    const syncSelectAllDiscount = () => {
+        if (!selectAllDiscount) {
+            return;
+        }
+        const eligible = items.filter(discountEligible);
+        const selected = eligible.filter((item) => item.discount_selected).length;
+        selectAllDiscount.disabled = !permissions.discount || eligible.length === 0;
+        selectAllDiscount.checked = eligible.length > 0 && selected === eligible.length;
+        selectAllDiscount.indeterminate = selected > 0 && selected < eligible.length;
+        if (selected > 0) {
+            hideDiscountNotice();
+        }
+    };
+
+    const applySelectiveDiscount = (rawPercent) => {
+        const percent = Number(rawPercent);
+        const selected = items.filter((item) => discountEligible(item) && item.discount_selected);
+
+        if (selected.length === 0) {
+            showDiscountNotice('Selecciona al menos un producto del ticket para aplicar el descuento');
+            cancelCustomDiscount();
+            return;
+        }
+
+        if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+            showError('El porcentaje debe ser entre 0 y 100.');
+            return;
+        }
+
+        const discount = percent === 0 ? null : round(percent);
+        selected.forEach((item) => {
+            const base = basePrice(item);
+            item.discount_percent = discount;
+            item.unit_price = discount === null ? base : round(base * (1 - discount / 100));
+            item.discount_selected = false;
+        });
+        cancelCustomDiscount();
+        hideDiscountNotice();
+        syncWholesaleToggle();
+        renderCart();
+    };
+
+    const syncCartSelection = () => {
+        items.forEach((item, index) => {
+            const row = cartBody.children[index];
+            const checked = Boolean(item.discount_selected);
+            const active = index === selectedCartIndex;
+            const highlighted = checked || (active && !canSelectDiscount(item));
+            const outlined = active && highlighted;
+            row.querySelector('[data-action="discount-select"]').checked = checked;
+            row.classList.toggle('bg-mz-accent-primary/5', highlighted);
+            row.classList.toggle('hover:bg-mz-bg-surface-2/40', !highlighted);
+            row.classList.toggle('ring-1', outlined);
+            row.classList.toggle('ring-inset', outlined);
+            row.classList.toggle('ring-mz-accent-primary/40', outlined);
+            row.dataset.selected = String(highlighted);
+        });
+
+        syncWholesaleToggle();
+        syncSelectAllDiscount();
+    };
+
+    const selectCartItem = (index, checked = !items[index]?.discount_selected) => {
+        const item = items[index];
+        if (!item) {
             return;
         }
 
         selectedCartIndex = index;
-
-        cartBody.querySelectorAll('[data-cart-row]').forEach((row) => {
-            const active = Number(row.dataset.cartRow) === index;
-            row.classList.toggle('bg-mz-accent-primary/5', active);
-            row.classList.toggle('ring-1', active);
-            row.classList.toggle('ring-inset', active);
-            row.classList.toggle('ring-mz-accent-primary/40', active);
-            row.dataset.selected = active ? 'true' : 'false';
-        });
-
-        syncWholesaleToggle();
+        if (canSelectDiscount(item)) {
+            item.discount_selected = checked;
+        }
+        syncCartSelection();
     };
 
     const renderCart = () => {
@@ -444,16 +556,18 @@ if (configElement) {
         cartTable.classList.toggle('h-full', items.length === 0);
         const showStore2 = items.some((item) => item.store_2_stock != null && item.store_2_stock !== '');
         cartStore2Heading.hidden = !showStore2;
-        emptyCell.colSpan = showStore2 ? 11 : 10;
+        emptyCell.colSpan = showStore2 ? 12 : 11;
 
         items.forEach((item, index) => {
             const row = document.createElement('tr');
-            const selected = index === selectedCartIndex;
-            row.className = `group cursor-pointer transition-colors duration-150 border-b border-mz-border-light/50 last:border-b-0 ${selected ? 'bg-mz-accent-primary/5 ring-1 ring-inset ring-mz-accent-primary/40' : 'hover:bg-mz-bg-surface-2/40'}`;
+            row.className = 'group cursor-pointer transition-colors duration-150 border-b border-mz-border-light/50 last:border-b-0';
             row.dataset.cartRow = String(index);
-            row.dataset.selected = selected ? 'true' : 'false';
             row.tabIndex = 0;
             const locked = pendingSaleId !== null;
+            const originalPrice = basePrice(item);
+            const discountBadge = item.discount_percent
+                ? `<span class="mt-1 block text-[11px] font-bold text-mz-success">-${formatPercent(item.discount_percent)}% Mayoreo</span><span class="block text-[10px] text-mz-text-muted line-through">${formatMoney(originalPrice)}</span>`
+                : '';
             const priceControl = permissions.price_edit && !locked
                 ? `<input type="number" step="0.01" min="0" value="${item.unit_price.toFixed(2)}" data-action="price" data-index="${index}" class="h-9 w-24 rounded-lg border border-mz-border-light bg-mz-bg-surface-2 px-2.5 text-right text-sm font-semibold tabular-nums text-mz-text-primary focus:border-mz-accent-primary focus:bg-mz-bg-surface focus:outline-none focus:ring-2 focus:ring-mz-accent-primary/20 transition-all">`
                 : `<span class="tabular-nums font-medium text-mz-text-secondary">${formatMoney(item.unit_price)}</span>`;
@@ -467,13 +581,16 @@ if (configElement) {
                 : 'Sin control';
 
             row.innerHTML = `
+                <td class="px-4 py-3 align-middle text-center">
+                    <input type="checkbox" data-action="discount-select" data-index="${index}" aria-label="Seleccionar ${escapeHtml(item.name)} para descuento" class="size-4 accent-orange-700"${canSelectDiscount(item) ? '' : ' disabled'}>
+                </td>
                 <td class="w-32 px-4 py-3 align-middle">
                     ${item.image_url ? `<button type="button" data-view-image="${index}" class="flex size-24 shrink-0 items-center justify-center rounded-lg border border-mz-border-light bg-mz-bg-primary focus-visible:outline-2 focus-visible:outline-mz-accent-primary" aria-label="Ampliar foto de ${escapeHtml(item.name)}"><img data-product-thumbnail src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.name)}" class="size-24 rounded-lg object-contain"><span hidden class="text-xs text-mz-text-muted">Sin foto</span></button>` : '<span class="flex size-24 shrink-0 items-center justify-center rounded-lg border border-mz-border-light bg-mz-bg-primary text-xs text-mz-text-muted">Sin foto</span>'}
                 </td>
                 <td class="min-w-36 max-w-48 break-all px-4 py-3 align-middle font-mono text-xs text-mz-text-muted">${escapeHtml(item.barcode || item.barcode2 || item.sku || 'S/C')}</td>
                 <td class="min-w-72 max-w-sm whitespace-normal break-words px-4 py-3 align-middle font-semibold leading-relaxed text-mz-text-primary">${escapeHtml(item.name)}</td>
                 <td class="min-w-40 max-w-56 whitespace-normal break-words px-4 py-3 align-middle text-mz-text-secondary">${escapeHtml(item.category_name || '-')}</td>
-                <td class="min-w-32 whitespace-nowrap px-4 py-3 align-middle text-right">${priceControl}${item.sale_mode === 'bulk' ? '<span class="block text-[11px] text-mz-text-muted">por unidad</span>' : ''}</td>
+                <td class="min-w-32 whitespace-nowrap px-4 py-3 align-middle text-right">${priceControl}${discountBadge}${item.sale_mode === 'bulk' ? '<span class="block text-[11px] text-mz-text-muted">por unidad</span>' : ''}</td>
                 <td class="whitespace-nowrap px-4 py-3 align-middle text-center">${quantityControl}</td>
                 <td data-line-total class="min-w-32 whitespace-nowrap px-4 py-3 align-middle text-right font-bold tabular-nums text-mz-text-primary font-display text-base">${formatMoney(lineTotal(item))}</td>
                 <td class="min-w-32 whitespace-nowrap px-4 py-3 align-middle text-right text-sm">
@@ -489,7 +606,10 @@ if (configElement) {
             cartBody.appendChild(row);
         });
 
-        syncWholesaleToggle();
+        syncCartSelection();
+        if (discountSelect) {
+            discountSelect.disabled = pendingSaleId !== null || !items.some(discountEligible);
+        }
         renderTotals();
     };
 
@@ -553,6 +673,8 @@ if (configElement) {
                 unit_price: priceFor(product),
                 manual_price: null,
                 wholesale: false,
+                discount_percent: null,
+                discount_selected: false,
                 sale_mode: product.sale_mode ?? 'unit',
                 quantity,
                 tax_rate: Number(product.tax_rate) || 0,
@@ -825,6 +947,8 @@ if (configElement) {
                 wholesale_price: null,
                 unit_price: round(price),
                 manual_price: round(price),
+                discount_percent: null,
+                discount_selected: false,
                 sale_mode: 'unit',
                 quantity,
                 tax_rate: 0,
@@ -848,7 +972,9 @@ if (configElement) {
         }
 
         item.wholesale = enabled;
-        item.unit_price = enabled ? round(item.wholesale_price) : item.price;
+        const base = enabled ? round(item.wholesale_price) : round(item.price);
+        item.unit_price = item.discount_percent ? round(base * (1 - item.discount_percent / 100)) : base;
+        syncWholesaleToggle();
         renderCart();
     };
 
@@ -989,6 +1115,8 @@ if (configElement) {
         pendingSaleId = null;
         selectedCartIndex = null;
         idempotencyKey = uuid();
+        cancelCustomDiscount();
+        hideDiscountNotice();
         pendingBanner.classList.add('hidden');
         searchInput.value = '';
         closeSearch();
@@ -1010,6 +1138,7 @@ if (configElement) {
             quantity: item.quantity,
             unit_price: item.manual_price,
             wholesale: Boolean(item.wholesale),
+            discount_percent: item.discount_percent ?? null,
         })),
     });
 
@@ -1188,6 +1317,8 @@ if (configElement) {
         wholesale_price: null,
         unit_price: Number(item.unit_price),
         manual_price: null,
+        discount_percent: item.discount_percent == null ? null : Number(item.discount_percent),
+        discount_selected: false,
         sale_mode: item.sale_mode ?? 'unit',
         quantity: Number(item.quantity),
         tax_rate: Number(item.tax_rate) || 0,
@@ -1203,6 +1334,8 @@ if (configElement) {
             pendingSaleId = Number(sale.id);
             items = mapSaleItems(sale.items);
             selectedCartIndex = null;
+            cancelCustomDiscount();
+            hideDiscountNotice();
             paymentTotal.dataset.total = String(sale.total);
             if (paymentMethod) {
                 paymentMethod.value = sale.payment_method || 'cash';
@@ -1461,10 +1594,16 @@ if (configElement) {
         }
 
         if (input.dataset.action === 'price') {
-            item.unit_price = round(Math.max(0, Number(input.value) || 0));
-            item.manual_price = item.unit_price;
+            item.manual_price = round(Math.max(0, Number(input.value) || 0));
+            item.unit_price = item.discount_percent
+                ? round(item.manual_price * (1 - item.discount_percent / 100))
+                : item.manual_price;
             item.wholesale = false;
             syncWholesaleToggle();
+            if (event.type === 'change') {
+                renderCart();
+                return;
+            }
         }
 
         renderTotals();
@@ -1477,6 +1616,15 @@ if (configElement) {
     };
     cartBody?.addEventListener('input', editCart);
     cartBody?.addEventListener('change', editCart);
+    cartBody?.addEventListener('change', (event) => {
+        if (event.target.dataset?.action !== 'discount-select') {
+            return;
+        }
+        const index = Number(event.target.dataset.index);
+        if (canSelectDiscount(items[index])) {
+            selectCartItem(index, event.target.checked);
+        }
+    });
 
     cartBody?.addEventListener('click', (event) => {
         const button = event.target.closest('[data-action="remove"]');
@@ -1515,6 +1663,38 @@ if (configElement) {
     });
 
     wholesaleToggle?.addEventListener('change', () => setWholesale(wholesaleToggle.checked));
+
+    selectAllDiscount?.addEventListener('change', () => {
+        const selected = Boolean(selectAllDiscount.checked);
+        items.filter(canSelectDiscount).forEach((item) => { item.discount_selected = selected; });
+        syncCartSelection();
+    });
+
+    discountSelect?.addEventListener('change', () => {
+        hideDiscountNotice();
+        if (discountSelect.value === 'custom') {
+            toggleCustomDiscount(true);
+            return;
+        }
+        toggleCustomDiscount(false);
+        if (discountSelect.value) {
+            applySelectiveDiscount(discountSelect.value);
+        }
+    });
+
+    discountCustomApply?.addEventListener('click', () => applySelectiveDiscount(discountCustomValue?.value));
+    discountCustomCancel?.addEventListener('click', cancelCustomDiscount);
+    discountCustomValue?.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault?.();
+            applySelectiveDiscount(discountCustomValue.value);
+        }
+        if (event.key === 'Escape') {
+            event.preventDefault?.();
+            cancelCustomDiscount();
+            discountSelect?.focus?.();
+        }
+    });
 
     // Producto común: abrir modal y agregar artículo libre al carrito
     customProductForm?.addEventListener('submit', (event) => {

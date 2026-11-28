@@ -40,6 +40,7 @@
                         <span class="muted item-price">
                             <span class="unit-amount">${{ number_format((float) $item->unit_price, 2) }}</span> {{ $item->saleMode() === \App\Models\Product::MODE_KIT ? 'por paquete' : 'por unidad' }}
                             @if ($item->isBulk()) · A granel @endif
+                            @if ($item->discount_percent) · -{{ rtrim(rtrim(number_format((float) $item->discount_percent, 2, '.', ''), '0'), '.') }}% Mayoreo @endif
                         </span>
                     </td>
                     <td class="num">${{ number_format((float) $item->line_total, 2) }}</td>

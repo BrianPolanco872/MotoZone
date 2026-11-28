@@ -124,6 +124,16 @@ test('complete descriptions and unit prices switch independently and optional he
     assert.doesNotMatch(withPrices, /BKP023/);
 });
 
+test('selective discounts are printed under the discounted line at 58 mm width', () => {
+    const receipt = structuredClone(example);
+    receipt.sale.items[0].discount_percent = 10;
+
+    const output = formatearTicket(receipt);
+
+    assert.match(output.replace(/\s+/g, ' '), /-10% Mayoreo/);
+    assert.equal(Math.max(...output.split('\n').map((line) => line.length)), 32);
+});
+
 test('the text document writes the formatted ticket as text before requesting one print', () => {
     const printed = [];
     const paper = {

@@ -52,7 +52,7 @@
     "src": "_instrument-sans-600-normal-B9e8oLYv.woff"
   },
   "resources/css/app.css": {
-    "file": "assets/app-DV4jjQno.css",
+    "file": "assets/app-BfAJ-Zdc.css",
     "name": "app",
     "names": [
       "app.css"
@@ -61,7 +61,7 @@
     "isEntry": true
   },
   "resources/js/app.js": {
-    "file": "assets/app-DzZD9wcC.js",
+    "file": "assets/app-34v46HVV.js",
     "name": "app",
     "src": "resources/js/app.js",
     "isEntry": true,
@@ -70,7 +70,7 @@
     ]
   },
   "resources/js/ticket-text.js": {
-    "file": "assets/ticket-text-BDxmx9uX.js",
+    "file": "assets/ticket-text--FJ5oV54.js",
     "name": "ticket-text",
     "src": "resources/js/ticket-text.js",
     "isEntry": true

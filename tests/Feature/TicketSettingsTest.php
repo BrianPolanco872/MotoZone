@@ -197,6 +197,7 @@ class TicketSettingsTest extends TestCase
             'quantity' => '1.5',
             'unit_price' => '148.00',
             'line_total' => '147.99',
+            'discount_percent' => null,
             'sku' => 'SKU-OCULTO',
             'sale_mode' => Product::MODE_BULK,
             'returned_quantity' => '0.125',
