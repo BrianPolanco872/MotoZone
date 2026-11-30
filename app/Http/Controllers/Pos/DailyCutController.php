@@ -60,11 +60,17 @@ class DailyCutController extends Controller
         $snapshot = $service->findLatestCut($date->toDateString(), $employee);
         $versions = $snapshot ? $service->findAllVersions($date->toDateString(), $employee) : collect();
 
+        // El admin en la vista global ve además su propio turno individual.
+        $ownSnapshot = $canSeeAny && ! $employee
+            ? $service->findLatestCut($date->toDateString(), $user)
+            : null;
+
         $viewData = [
             'totals' => $totals,
             'date' => $date,
             'employee' => $employee,
             'snapshot' => $snapshot,
+            'ownSnapshot' => $ownSnapshot,
             'versions' => $versions,
             'employees' => $this->employees($canSeeAny),
             'readOnly' => false,

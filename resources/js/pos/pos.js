@@ -1225,7 +1225,6 @@ if (configElement) {
                 }
 
                 resetSale();
-                if (status === 'paid') printTicketById(data.sale.id);
             } else if (data?.redirect) {
                 window.location.href = data.redirect;
             }

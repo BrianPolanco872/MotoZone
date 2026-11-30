@@ -633,4 +633,31 @@ class PosCutTest extends TestCase
         $response->assertDontSee(route('pos.cuts.reopen-my-day'));
         $response->assertDontSee(route('pos.cuts.close-my-day'));
     }
+
+    public function test_admin_in_global_view_operates_own_turn_without_hacer_corte(): void
+    {
+        $admin = User::factory()->create()->assignRole('admin');
+
+        $this->actingAs($admin)->get(route('pos.cuts.index'))
+            ->assertOk()
+            ->assertSee(route('pos.cuts.close-my-day'))
+            ->assertSee('Finalizar día')
+            ->assertDontSee('Hacer corte')
+            ->assertDontSee(route('pos.cuts.reopen-my-day'));
+
+        $this->actingAs($admin)
+            ->post(route('pos.cuts.close-my-day'), ['date' => now()->toDateString()])
+            ->assertRedirect();
+
+        $this->actingAs($admin)->get(route('pos.cuts.index'))
+            ->assertOk()
+            ->assertSee(route('pos.cuts.reopen-my-day'))
+            ->assertDontSee(route('pos.cuts.close-my-day'))
+            ->assertDontSee('Hacer corte');
+
+        $this->actingAs($admin)->get(route('pos.cuts.index', ['employee' => $admin->id]))
+            ->assertOk()
+            ->assertSee(route('pos.cuts.reopen-my-day'))
+            ->assertDontSee('Hacer corte');
+    }
 }

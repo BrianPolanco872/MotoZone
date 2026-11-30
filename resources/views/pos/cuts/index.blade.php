@@ -24,16 +24,17 @@
         $hasAnyMovement = (float) ($t['sales']['total'] ?? 0) > 0 || (float) ($cp['cash_in_total'] ?? 0) > 0 || (float) ($cb['cash_out'] ?? 0) > 0;
 
         $isToday = $date->isToday();
-        $isClosed = $hasSnapshot && $snapshot->isClosed();
         $globalDayClosed = $globalDayClosed ?? \App\Models\DailyCut::isDayClosed($date->toDateString());
         $isOwnCut = $employee !== null && (int) $employee->id === (int) auth()->id();
-        $canFinalizeDay = $isToday && $isOwnCut && ! $isClosed && ! $globalDayClosed;
-        $canReopenSale = $isToday
-            && $isOwnCut
-            && $hasSnapshot
-            && $snapshot->isClosed()
-            && $snapshot->scope === \App\Models\DailyCut::SCOPE_EMPLOYEE
-            && (int) $snapshot->user_id === (int) auth()->id()
+        // En la vista global el admin también opera su propio turno individual.
+        $turnSnapshot = $isOwnCut ? $snapshot : ($ownSnapshot ?? null);
+        $isOwnTurn = $isToday && ($isOwnCut || ($canSeeAny && $employee === null));
+        $turnClosed = $turnSnapshot !== null && $turnSnapshot->isClosed();
+        $canFinalizeDay = $isOwnTurn && ! $turnClosed && ! $globalDayClosed;
+        $canReopenSale = $isOwnTurn
+            && $turnClosed
+            && $turnSnapshot->scope === \App\Models\DailyCut::SCOPE_EMPLOYEE
+            && (int) $turnSnapshot->user_id === (int) auth()->id()
             && ! $globalDayClosed;
     ?>
 
@@ -99,19 +100,6 @@
                 </form>
             @endif
 
-            @if (! $readOnly && $canSeeAny)
-                    <form action="{{ route('pos.cuts.store') }}" method="POST" onsubmit="return confirm('¿Hacer el corte? Se guardará una copia que no se puede modificar.')">
-                        @csrf
-                        <input type="hidden" name="date" value="{{ $date->toDateString() }}">
-                        @if (! $readOnly && $canSeeAny && $employees->isNotEmpty())
-                            <input type="hidden" name="employee" value="{{ $employee?->id ?? '' }}">
-                        @endif
-                        <button type="submit" class="x-button x-button-primary size-sm">
-                            <x-icon name="check" class="size-4" />
-                            Hacer corte
-                        </button>
-                    </form>
-                @endif
         </div>
     </div>
 
