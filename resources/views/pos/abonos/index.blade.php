@@ -8,6 +8,7 @@
         return '$'.number_format(intdiv($cents, 100)).'.'.str_pad((string) ($cents % 100), 2, '0', STR_PAD_LEFT);
     };
     $oldForm = old('form', 'create');
+    $initialPaymentMethod = $oldForm === 'create' ? old('method', 'cash') : 'cash';
     $toCents = function (string $amount): int {
         [$whole, $fraction] = array_pad(explode('.', $amount, 2), 2, '');
 
@@ -91,9 +92,9 @@
                     <div>
                         <label for="method" class="mb-1 block text-xs font-semibold uppercase tracking-[0.12em] text-mz-text-muted">Método</label>
                         <select id="method" name="method" class="mz-select">
-                            <option value="cash" @selected(old('method') === 'cash')>Efectivo</option>
-                            <option value="card" @selected(old('method') === 'card')>Tarjeta</option>
-                            <option value="transfer" @selected(old('method') === 'transfer')>Transferencia</option>
+                            <option value="cash" @selected($initialPaymentMethod === 'cash')>Efectivo</option>
+                            <option value="card" @selected($initialPaymentMethod === 'card')>Tarjeta</option>
+                            <option value="transfer" @selected($initialPaymentMethod === 'transfer')>Transferencia</option>
                         </select>
                     </div>
                 </div>
@@ -122,6 +123,10 @@
                 </p>
 
                 @forelse ($credits as $credit)
+                    @php
+                        $paidCents = $credit->paidCents();
+                        $returnReduction = $credit->sale_id === null ? 0 : max(0, $credit->total_cents - $credit->balance_cents - $paidCents);
+                    @endphp
                     <article class="mz-card mb-4 p-4 sm:p-5">
                         <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                             <div class="min-w-0">
@@ -158,7 +163,11 @@
                             </div>
                             <div>
                                 <dt class="text-xs uppercase tracking-wide text-mz-text-muted">Abonado</dt>
-                                <dd class="mt-0.5 text-mz-success">{{ $money($credit->paidCents()) }}</dd>
+                                <dd class="mt-0.5 text-mz-success">{{ $money($paidCents) }}</dd>
+                                @if ($returnReduction > 0)
+                                    <dt class="mt-1 text-xs text-mz-text-muted">Ajuste por devolución</dt>
+                                    <dd class="text-xs text-mz-text-secondary">{{ $money($returnReduction) }}</dd>
+                                @endif
                             </div>
                             <div>
                                 <dt class="text-xs uppercase tracking-wide text-mz-text-muted">Debe</dt>
@@ -272,6 +281,7 @@
             const customerEl = document.getElementById('payment-customer');
             const balanceEl = document.getElementById('payment-balance');
             const amountInput = document.getElementById('payment-amount');
+            const methodSelect = document.getElementById('payment-method');
             const filterForm = document.querySelector('[data-filter-form]');
             const creditList = document.getElementById('credit-list');
             const productSearch = document.getElementById('product-search');
@@ -289,6 +299,7 @@
                 balanceEl.textContent = '$' + balanceDecimal;
                 amountInput.value = '';
                 amountInput.max = balanceDecimal;
+                methodSelect.value = 'cash';
                 paymentForm.action = button.dataset.action.replace('__CREDIT__', encodeURIComponent(button.dataset.creditId));
                 paymentForm.querySelector('[name="credit_id"]').value = button.dataset.creditId;
                 const keyInput = paymentForm.querySelector('[name="idempotency_key"]');

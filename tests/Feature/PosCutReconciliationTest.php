@@ -12,6 +12,7 @@ use App\Models\SaleItem;
 use App\Models\SaleReturn;
 use App\Models\SupplierPayment;
 use App\Models\User;
+use App\Services\CustomerCreditService;
 use App\Services\DailyCutService;
 use App\Services\ReturnService;
 use App\Services\SaleService;
@@ -40,6 +41,8 @@ class PosCutReconciliationTest extends TestCase
         $totals = app(DailyCutService::class)->build(today(), $user);
 
         $this->assertSame(100.0, $totals['sales']['total']);
+        $this->assertSame(100.0, $totals['sales']['total_'.$method]);
+        $this->assertSame(0.0, $totals['sales']['total_'.($method === 'card' ? 'transfer' : 'card')]);
         $this->assertSame(0.0, $totals['computer_panel']['subtotal']);
         $this->assertSame(0.0, $totals['cash_box_panel']['subtotal']);
         $this->assertTrue($totals['reconciliation']['is_reconciled']);
@@ -94,11 +97,7 @@ class PosCutReconciliationTest extends TestCase
     {
         $this->freezeTime();
         $user = $this->admin();
-        $product = $this->product();
-        app(SaleService::class)->create($user, [
-            'idempotency_key' => 'unallocated-mixed', 'payment_method' => 'mixed',
-            'items' => [['product_id' => $product->id, 'quantity' => 1]],
-        ]);
+        $this->paidSale($user, 100, 'unallocated-mixed', 'mixed');
 
         $totals = app(DailyCutService::class)->build(today(), $user);
 
@@ -111,6 +110,130 @@ class PosCutReconciliationTest extends TestCase
         $service = app(DailyCutService::class);
         $cut = $service->generate(today(), $user)->firstWhere('scope', DailyCut::SCOPE_GLOBAL);
         $this->assertFalse($service->recordCashCounted($cut, 0)->is_reconciled);
+    }
+
+    public function test_mixed_cut_splits_net_payment_methods_and_keeps_later_credit_payments_separate(): void
+    {
+        $this->freezeTime();
+        $cashier = $this->admin();
+        $sale = $this->chargeMixedReceipt($cashier, $cashier);
+        $cuts = app(DailyCutService::class);
+
+        $totals = $cuts->build(today());
+
+        $this->assertSame(1, $totals['sales']['count']);
+        $this->assertSame(1000.0, $totals['sales']['total']);
+        $this->assertSame(350.0, $totals['sales']['total_cash']);
+        $this->assertSame(300.0, $totals['sales']['total_card']);
+        $this->assertSame(200.0, $totals['sales']['total_transfer']);
+        $this->assertSame(150.0, $totals['sales']['total_credit']);
+        $this->assertSame(0.0, $totals['sales']['total_mixed']);
+        $this->assertSame(0.0, $totals['customer_payments']);
+        $this->assertSame(210.0, $totals['computer_panel']['cash_sales']);
+        $this->assertSame(210.0, $totals['cash_box_panel']['sales_movements']);
+        $this->assertTrue($totals['reconciliation']['is_reconciled']);
+
+        $this->travel(1)->days();
+        app(CustomerCreditService::class)->pay($sale->customerCredit, $cashier, '50', 'cash', 'mixed-cut-later-payment');
+
+        $laterTotals = $cuts->build(today(), $cashier);
+
+        $this->assertSame(0.0, $laterTotals['sales']['total_credit']);
+        $this->assertSame(50.0, $laterTotals['customer_payments']);
+        $this->assertSame(50.0, $laterTotals['computer_panel']['subtotal']);
+        $this->assertSame(50.0, $laterTotals['cash_box_panel']['subtotal']);
+    }
+
+    public function test_cashless_mixed_sale_generates_a_cut_for_the_cashier_who_charged_it(): void
+    {
+        $this->freezeTime();
+        $creator = $this->employee();
+        $cashier = User::factory()->create();
+        $manager = $this->admin();
+        $product = $this->product();
+        $sales = app(SaleService::class);
+        $sale = $sales->create($creator, [
+            'idempotency_key' => 'cashless-mixed-cut', 'status' => Sale::STATUS_PENDING,
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+        ]);
+        $sales->chargePending($sale, $cashier, paymentMethod: 'mixed', data: [
+            'payment_breakdown' => ['card' => 30, 'transfer' => 20, 'credit' => 50],
+            'customer_name' => 'Cliente a crédito',
+        ]);
+
+        $cuts = app(DailyCutService::class)->generate(today(), $manager);
+        $cashierCut = $cuts->firstWhere('user_id', $cashier->id);
+        $globalCut = $cuts->firstWhere('scope', DailyCut::SCOPE_GLOBAL);
+        $rows = collect($globalCut->totals['employee_breakdown']['employees'])->keyBy('id');
+
+        $this->assertNotNull($cashierCut);
+        $this->assertNull($cuts->firstWhere('user_id', $creator->id));
+        $this->assertSame(100.0, (float) $cashierCut->totals['sales']['total']);
+        $this->assertSame(0.0, (float) $rows[$creator->id]['sales']);
+        $this->assertSame(30.0, (float) $rows[$cashier->id]['sales_card']);
+        $this->assertSame(20.0, (float) $rows[$cashier->id]['sales_transfer']);
+        $this->assertSame(50.0, (float) $rows[$cashier->id]['credit_granted']);
+        $this->assertSame(0.0, (float) $rows[$cashier->id]['should_have']);
+        $this->assertTrue($rows[$cashier->id]['is_reconciled']);
+    }
+
+    #[TestWith([0, 1000.0, 210.0])]
+    #[TestWith([1, 0.0, 0.0])]
+    public function test_mixed_cancellation_reverses_gross_once_and_assigns_only_drawer_refund_to_approver(
+        int $daysUntilCancellation,
+        float $grossOnRefundDay,
+        float $cashInOnRefundDay,
+    ): void {
+        $this->freezeTime();
+        $creator = $this->employee();
+        $cashier = $this->employee();
+        $approver = $this->admin();
+        $saleDay = today();
+        $sale = $this->chargeMixedReceipt($creator, $cashier);
+        $this->travel($daysUntilCancellation)->days();
+        app(ReturnService::class)->cancelPaidSaleNow($approver, $sale, ['cash' => 350, 'card' => 300, 'transfer' => 200]);
+        $cuts = app(DailyCutService::class);
+
+        $originalDay = $cuts->build($saleDay);
+        $global = $cuts->build(today());
+        $cashierCut = $cuts->build(today(), $cashier);
+        $approverCut = $cuts->build(today(), $approver);
+
+        $this->assertSame(1000.0, $originalDay['sales']['total']);
+        $this->assertSame(350.0, $originalDay['sales']['total_cash']);
+        $this->assertSame(210.0, $originalDay['cash_box_panel']['sales_movements']);
+        $this->assertSame($grossOnRefundDay, $global['sales']['total']);
+        $this->assertSame(1000.0, $global['totals']['refunds']);
+        $this->assertSame($grossOnRefundDay - 1000.0, $global['totals']['net_sales']);
+        $this->assertSame($cashInOnRefundDay - 210.0, $global['cash_box_panel']['subtotal']);
+        $this->assertTrue($global['reconciliation']['is_reconciled']);
+        $this->assertSame(1000.0, $cashierCut['totals']['refunds']);
+        $this->assertSame(0.0, $cashierCut['computer_panel']['refunds']);
+        $this->assertSame(0.0, $approverCut['totals']['refunds']);
+        $this->assertSame(210.0, $approverCut['computer_panel']['refunds']);
+        $this->assertSame(210.0, $approverCut['cash_box_panel']['refunds']);
+        $this->assertTrue($approverCut['reconciliation']['is_reconciled']);
+    }
+
+    public function test_employee_expected_mixed_cash_is_independent_of_sale_and_refund_movements(): void
+    {
+        $this->freezeTime();
+        $cashier = $this->employee();
+        $approver = $this->admin();
+        $sale = $this->chargeMixedReceipt($cashier, $cashier);
+        app(ReturnService::class)->cancelPaidSaleNow($approver, $sale, ['cash' => 350, 'card' => 300, 'transfer' => 200]);
+        $sale->cashMovements()->forceDelete();
+        $cuts = app(DailyCutService::class);
+
+        $cashierCut = $cuts->build(today(), $cashier);
+        $approverCut = $cuts->build(today(), $approver);
+
+        $this->assertSame(210.0, $cashierCut['computer_panel']['cash_sales']);
+        $this->assertSame(0.0, $cashierCut['cash_box_panel']['sales_movements']);
+        $this->assertSame(-210.0, $cashierCut['reconciliation']['difference']);
+        $this->assertSame(210.0, $approverCut['computer_panel']['refunds']);
+        $this->assertSame(0.0, $approverCut['cash_box_panel']['refunds']);
+        $this->assertSame(210.0, $approverCut['reconciliation']['difference']);
     }
 
     #[TestWith(['card'])]
@@ -312,6 +435,26 @@ class PosCutReconciliationTest extends TestCase
             'track_inventory' => true,
             'tax_rate' => 0.16,
         ], $overrides));
+    }
+
+    private function chargeMixedReceipt(User $creator, User $cashier): Sale
+    {
+        $category = Category::factory()->create(['name' => 'Navidad']);
+        $christmasProduct = $this->product(['category_id' => $category->id, 'price' => 400]);
+        $regularProduct = $this->product(['price' => 600]);
+        $sales = app(SaleService::class);
+        $pending = $sales->create($creator, [
+            'idempotency_key' => 'mixed-cut-reference', 'status' => Sale::STATUS_PENDING,
+            'items' => [
+                ['product_id' => $christmasProduct->id, 'quantity' => 1],
+                ['product_id' => $regularProduct->id, 'quantity' => 1],
+            ],
+        ]);
+
+        return $sales->chargePending($pending, $cashier, paymentMethod: 'mixed', data: [
+            'payment_breakdown' => ['cash' => 400, 'card' => 300, 'transfer' => 200, 'credit' => 150],
+            'customer_name' => 'Cliente a crédito',
+        ]);
     }
 
     private function paidSale(User $user, float $total, string $key, string $method = 'cash', ?string $paidAt = null): Sale

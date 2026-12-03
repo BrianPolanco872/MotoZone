@@ -5,7 +5,6 @@ namespace App\Http\Controllers\Pos;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Pos\StoreSaleReturnRequest;
 use App\Models\AuditLog;
-use App\Models\DailyCut;
 use App\Models\Sale;
 use App\Models\SaleReturn;
 use App\Services\AuditLogService;
@@ -13,7 +12,6 @@ use App\Services\ReturnService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
 
 class SaleReturnController extends Controller
 {
@@ -21,10 +19,11 @@ class SaleReturnController extends Controller
         private readonly AuditLogService $audit,
     ) {}
 
-    public function index(Request $request): View
+    public function index(Request $request, ReturnService $service): View
     {
         $user = $request->user();
         $canSeeAny = $user->can('pos.sales.day.any');
+        $canApprove = $user->can('pos.returns.approve');
         $status = (string) $request->query('status', '');
         $search = trim((string) $request->query('search', ''));
 
@@ -37,12 +36,37 @@ class SaleReturnController extends Controller
             ->paginate(15)
             ->withQueryString();
 
+        $refundQuotes = [];
+        if ($canApprove) {
+            $pendingMixed = $returns->getCollection()->filter(
+                fn (SaleReturn $return): bool => $return->isPending() && $return->sale->payment_breakdown !== null,
+            );
+            $pendingMixed->load([
+                'sale.customerCredit.payments',
+                'sale.returns' => fn ($returns) => $returns->where('status', SaleReturn::STATUS_APPROVED),
+            ]);
+
+            foreach ($pendingMixed as $return) {
+                $available = $service->refundAvailability($return->sale);
+                if ($available === null || $return->items->contains(
+                    fn ($item): bool => $item->saleItem === null || $item->quantity > $item->saleItem->availableReturnQuantity(),
+                )) {
+                    continue;
+                }
+
+                $total = $return->items->sum(fn ($item): int => $service->refundCents($item->saleItem, $item->quantity, true));
+                $debt = min($available['credit'], $total);
+                $refundQuotes[$return->id] = ['available' => $available, 'debt' => $debt, 'money' => $total - $debt];
+            }
+        }
+
         return view('pos.returns.index', [
             'returns' => $returns,
             'status' => $status,
             'search' => $search,
             'canSeeAny' => $canSeeAny,
-            'canApprove' => $user->can('pos.returns.approve'),
+            'canApprove' => $canApprove,
+            'refundQuotes' => $refundQuotes,
         ]);
     }
 
@@ -61,10 +85,6 @@ class SaleReturnController extends Controller
 
     public function store(StoreSaleReturnRequest $request, ReturnService $service): RedirectResponse
     {
-        if (DailyCut::isDayClosed(today()->toDateString())) {
-            throw ValidationException::withMessages(['sale_return' => 'Este día ya está cerrado. No se pueden registrar devoluciones.']);
-        }
-
         $return = $service->request($request->user(), $request->validated());
 
         $this->audit->log([
@@ -88,11 +108,11 @@ class SaleReturnController extends Controller
     {
         abort_unless($request->user()->can('pos.returns.approve'), 403);
 
-        $service->approve($saleReturn, $request->user());
+        $service->approve($saleReturn, $request->user(), $request->input('refund'));
 
         return redirect()
             ->route('pos.returns.index')
-            ->with('status', 'Devolución autorizada. Las existencias y el efectivo quedaron actualizados.');
+            ->with('status', 'Devolución autorizada. Las existencias y el reintegro quedaron registrados.');
     }
 
     public function reject(Request $request, SaleReturn $saleReturn, ReturnService $service): RedirectResponse

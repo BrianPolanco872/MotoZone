@@ -33,6 +33,7 @@
         $cutDate = $date->format('d/m/Y');
         $employees = $breakdown['employees'] ?? [];
         $cashBoxPanel = $totals['cash_box_panel'] ?? [];
+        $salesSection = $totals['sales'] ?? [];
         $warning = $totals['reconciliation']['warning'] ?? $breakdown['total']['warning'] ?? null;
         $summary = [
             'sales' => $totals['totals']['sales'] ?? $totals['sales']['total'] ?? 0,
@@ -58,8 +59,20 @@
     @if ($warning)
         <p class="text-red">{{ $warning }}</p>
     @endif
-    @if (($totals['sales']['total_mixed'] ?? 0) > 0)
-        <p>Pagos mixtos sin desglose: {{ $money($totals['sales']['total_mixed']) }}</p>
+    @if (($salesSection['total_mixed'] ?? 0) > 0)
+        <p>Pagos mixtos sin desglose: {{ $money($salesSection['total_mixed']) }}</p>
+    @endif
+    @if (isset($salesSection['total_card']))
+        <p>
+            Efectivo: {{ $money($salesSection['total_cash']) }} ·
+            Tarjeta: {{ $money($salesSection['total_card']) }} ·
+            Transferencia: {{ $money($salesSection['total_transfer']) }} ·
+            Crédito otorgado: {{ $money($salesSection['total_credit']) }}
+        </p>
+        <p>Pagos de clientes: {{ $money($totals['customer_payments'] ?? 0) }}</p>
+        @if (($totals['totals']['refunds'] ?? 0) > 0)
+            <p>Devoluciones: {{ $money($totals['totals']['refunds']) }} · Ventas netas: {{ $money($totals['totals']['net_sales']) }}</p>
+        @endif
     @endif
 
     @if (! $employee && ! isset($breakdown))
@@ -107,7 +120,7 @@
             </tr>
         </tbody>
     </table>
-    <p class="subtitle">Ventas totales incluye otros medios de pago; no se suma al efectivo de caja. Diferencia: caja menos computadora.</p>
+    <p class="subtitle">Las ventas totales incluyen todos los medios de pago. Diferencia: caja menos computadora.</p>
 
 </body>
 </html>

@@ -13,7 +13,7 @@
                 </div>
                 <div>
                     <h2 class="text-sm font-bold text-white">Gestión de devoluciones</h2>
-                    <p class="text-xs text-mz-text-muted mt-0.5">Al autorizarse, descuentan efectivo de caja y reponen el inventario que se descontó en la venta.</p>
+                    <p class="text-xs text-mz-text-muted mt-0.5">Al autorizarse, reponen el inventario y registran el ajuste de adeudo o el reintegro correspondiente.</p>
                 </div>
             </div>
 
@@ -56,6 +56,14 @@
         </form>
     </div>
 
+    @if ($errors->any())
+        <ul class="mt-4 space-y-1 rounded-xl border border-mz-error/30 bg-mz-error/10 p-4 text-sm text-mz-error" role="alert">
+            @foreach ($errors->all() as $error)
+                <li>{{ $error }}</li>
+            @endforeach
+        </ul>
+    @endif
+
     {{-- Tabla de devoluciones --}}
     <section class="mt-5 rounded-2xl border border-mz-border bg-mz-bg-surface shadow-xl shadow-black/20 overflow-hidden">
         <div class="overflow-x-auto pos-scrollbar">
@@ -66,13 +74,17 @@
                         <th class="px-5 py-3.5 font-semibold">Folio venta</th>
                         <th class="px-5 py-3.5 font-semibold">Productos & Motivo</th>
                         <th class="px-5 py-3.5 font-semibold">Solicitó</th>
-                        <th class="px-5 py-3.5 text-right font-semibold">Monto reintegrado</th>
+                        <th class="px-5 py-3.5 text-right font-semibold">Importe de devolución</th>
                         <th class="px-5 py-3.5 font-semibold">Estado</th>
                         <th class="px-5 py-3.5 text-right font-semibold">Acciones</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-mz-border-light/40">
                     @forelse ($returns as $return)
+                        @php
+                            $quote = $refundQuotes[$return->id] ?? null;
+                            $mixed = $return->sale?->payment_breakdown !== null;
+                        @endphp
                         <tr class="group transition-colors duration-150 hover:bg-mz-bg-surface-2/40">
                             <td class="whitespace-nowrap px-5 py-3.5 font-mono text-xs text-mz-text-muted">
                                 <span class="font-bold text-white">#{{ $return->id }}</span>
@@ -86,7 +98,14 @@
                                 <span class="block max-w-xs truncate text-xs text-mz-text-muted mt-0.5" title="{{ $return->reason }}">{{ $return->reason }}</span>
                             </td>
                             <td class="whitespace-nowrap px-5 py-3.5 text-sm text-mz-text-secondary font-medium">{{ $return->requester?->name }}</td>
-                            <td class="whitespace-nowrap px-5 py-3.5 text-right font-display text-base font-extrabold tabular-nums text-white">${{ number_format((float) $return->total, 2) }}</td>
+                            <td class="whitespace-nowrap px-5 py-3.5 text-right">
+                                <span class="font-display text-base font-extrabold tabular-nums text-white">${{ number_format((float) $return->total, 2) }}</span>
+                                @foreach (['credit' => 'Ajuste de adeudo', 'cash' => 'Efectivo', 'christmas_cash' => 'Incluye Navidad', 'card' => 'Tarjeta', 'transfer' => 'Transferencia'] as $method => $label)
+                                    @if (($return->refund_breakdown[$method] ?? 0) > 0)
+                                        <span class="block text-xs text-mz-text-muted">{{ $label }}: ${{ \App\Services\CustomerCreditService::decimal($return->refund_breakdown[$method]) }}</span>
+                                    @endif
+                                @endforeach
+                            </td>
                             <td class="whitespace-nowrap px-5 py-3.5">
                                 @php
                                     $badge = match ($return->status) {
@@ -102,17 +121,28 @@
                                     <span class="mt-1 block text-[11px] text-mz-text-muted">Por {{ $return->approver->name }}</span>
                                 @endif
                             </td>
-                            <td class="whitespace-nowrap px-5 py-3.5 text-right">
+                            <td class="px-5 py-3.5 text-right">
                                 @if ($return->isPending() && $canApprove)
-                                    <div class="flex items-center justify-end gap-2">
-                                        <form action="{{ route('pos.returns.approve', $return) }}" method="POST" onsubmit="return confirm('¿Autorizar esta devolución? Se devolverá el efectivo y el inventario.')">
-                                            @csrf
-                                            @method('PUT')
-                                            <button type="submit" class="inline-flex items-center gap-1.5 rounded-lg bg-mz-success hover:bg-mz-success/90 text-white px-3 py-1.5 text-xs font-bold transition-all shadow-sm active:scale-95">
-                                                <x-icon name="check" class="size-3.5" />
-                                                Autorizar
-                                            </button>
-                                        </form>
+                                    <div @class(['flex justify-end gap-2', 'flex-wrap' => $mixed, 'items-center' => ! $mixed])>
+                                        @if (! $mixed || $quote !== null)
+                                            <form action="{{ route('pos.returns.approve', $return) }}" method="POST" onsubmit="return confirm('¿Autorizar esta devolución?')" @class(['space-y-2', 'basis-full' => $mixed])>
+                                                @csrf
+                                                @method('PUT')
+                                                @if ($quote !== null)
+                                                    <input type="hidden" name="return_id" value="{{ $return->id }}">
+                                                    <p class="text-xs font-semibold text-mz-text-secondary">Ajuste de adeudo: ${{ \App\Services\CustomerCreditService::decimal($quote['debt']) }} · Reintegro: ${{ \App\Services\CustomerCreditService::decimal($quote['money']) }}</p>
+                                                    @if ($quote['money'] > 0)
+                                                        @include('pos.returns.refund-fields', ['available' => $quote['available'], 'refundInput' => old('return_id') == $return->id ? (array) old('refund', []) : []])
+                                                    @endif
+                                                @endif
+                                                <button type="submit" class="inline-flex items-center gap-1.5 rounded-lg bg-mz-success hover:bg-mz-success/90 text-white px-3 py-1.5 text-xs font-bold transition-all shadow-sm active:scale-95">
+                                                    <x-icon name="check" class="size-3.5" />
+                                                    Autorizar
+                                                </button>
+                                            </form>
+                                        @else
+                                            <p class="basis-full text-xs text-mz-text-muted">La venta o las cantidades solicitadas ya no están disponibles para esta devolución.</p>
+                                        @endif
                                         <form action="{{ route('pos.returns.reject', $return) }}" method="POST" onsubmit="return confirm('¿Rechazar esta devolución?')">
                                             @csrf
                                             @method('PUT')

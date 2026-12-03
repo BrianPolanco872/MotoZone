@@ -9,6 +9,7 @@ use App\Models\Product;
 use App\Models\User;
 use App\Services\CustomerCreditService;
 use App\Services\DailyCutService;
+use App\Services\SaleService;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
@@ -243,6 +244,32 @@ class CustomerCreditTest extends TestCase
 
         $this->actingAs($admin)->get(route('pos.abonos.index'))->assertOk();
         $this->actingAs($employee)->get(route('pos.abonos.index'))->assertOk();
+    }
+
+    public function test_cartera_shows_return_adjustments_separately_from_real_payments(): void
+    {
+        $employee = $this->employee();
+        $product = Product::factory()->create(['price' => 50, 'stock' => 10]);
+        $sale = app(SaleService::class)->create($employee, [
+            'idempotency_key' => 'cartera-return-adjustment',
+            'payment_method' => 'mixed',
+            'payment_breakdown' => ['credit' => '150.00'],
+            'customer_name' => 'Cartera de venta devuelta',
+            'items' => [['product_id' => $product->id, 'quantity' => 3]],
+        ]);
+        $credit = $sale->customerCredit()->sole();
+        app(CustomerCreditService::class)->pay($credit, $employee, '25.00', 'card', 'cartera-real-payment');
+        $item = $sale->items->sole();
+        $employee->givePermissionTo(['pos.access', 'pos.sell', 'pos.return.do', 'pos.returns.request']);
+        $this->actingAs($employee)->postJson(route('pos.sales.returnItem', [$sale, $item]), ['quantity' => 1])
+            ->assertOk()->assertJsonPath('return.refund_breakdown.credit', 5000);
+
+        $this->get(route('pos.abonos.index'))->assertOk()
+            ->assertSee('Abonado')->assertSee('$25.00')
+            ->assertSee('Ajuste por devolución')->assertSee('$50.00')
+            ->assertSee('Debe')->assertSee('$75.00');
+        $this->assertSame(2500, $credit->fresh()->paidCents());
+        $this->assertDatabaseCount('customer_payments', 1);
     }
 
     /**

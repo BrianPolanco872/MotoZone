@@ -63,6 +63,9 @@
             @endif
             <tr class="total-row"><td>Total</td><td class="num">${{ number_format((float) $sale->total, 2) }}</td></tr>
             <tr><td class="label">Pago con</td><td class="num">${{ number_format((float) $sale->amount_paid, 2) }}</td></tr>
+            @if (($sale->payment_breakdown['credit'] ?? 0) > 0)
+                <tr><td class="label">A crédito</td><td class="num">${{ number_format($sale->payment_breakdown['credit'] / 100, 2) }}</td></tr>
+            @endif
             <tr><td class="label">Cambio</td><td class="num">${{ number_format((float) $sale->change_amount, 2) }}</td></tr>
         </table>
     </div>

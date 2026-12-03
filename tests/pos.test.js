@@ -57,9 +57,11 @@ test('the POS starts each login in day mode and remembers manual changes during 
 });
 
 async function pos({ pending = null, ticket = null, lastSale = null, daySales = [], canPrint = true, rejectPayment = false, confirm = true,
-    products = [{ id: 7, name: 'Aceite', price: 100, wholesale_price: 80, tax_rate: 0, track_inventory: false, sale_mode: 'unit' }], searchPage } = {}) {
+    products = [{ id: 7, name: 'Aceite', price: 100, wholesale_price: 80, tax_rate: 0, track_inventory: false, sale_mode: 'unit' }],
+    searchPage, creditSearch = () => [] } = {}) {
     const elements = new Map();
     const requests = [];
+    const creditQueries = [];
     const confirmations = [];
     const printRequests = [];
     const timers = new Set();
@@ -93,6 +95,7 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
             click() { return this.disabled ? Promise.resolve() : this.emit('click'); },
             appendChild(child) { this.children.push(child); child.parent = this; },
             append(...children) { this.children.push(...children); },
+            replaceChildren(...children) { this.children = children; },
             remove() { this.parent.children = this.parent.children.filter((child) => child !== this); },
             closest(selector) {
                 if (selector === '[data-action]' && this.dataset.action) return this;
@@ -130,8 +133,11 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
     for (const id of ('pos-config pos-search pos-results pos-cart-table pos-cart-body pos-empty pos-empty-cell pos-cart-store2-heading pos-items-count pos-total '
         + 'product-image-dialog product-image-preview product-image-title product-image-error product-image-close '
         + 'pos-wholesale pos-discount-select pos-discount-custom pos-discount-custom-value pos-discount-custom-apply pos-discount-custom-cancel pos-discount-notice pos-select-all '
-        + 'pos-error pending-banner payment-dialog payment-amount payment-total payment-change payment-error '
-        + 'payment-confirm payment-method payment-amount-group cash-dialog cash-type cash-title cash-error start-day-dialog '
+         + 'pos-error pending-banner payment-dialog payment-amount payment-total payment-change payment-error '
+         + 'payment-confirm payment-method payment-amount-group cash-dialog cash-type cash-title cash-error start-day-dialog '
+         + 'payment-mixed payment-remaining payment-credit-fields payment-credit-search-panel payment-credit-search-form '
+         + 'payment-credit-query payment-credit-search-status payment-credit-matches payment-credit-customer payment-credit-new '
+         + 'payment-credit-new-fields payment-credit-name payment-credit-phone '
         + 'custom-product-dialog custom-product-form custom-product-name custom-product-price custom-product-quantity '
         + 'custom-product-error pos-charge pos-pending pos-new-sale pos-clear '
         + 'bulk-dialog bulk-form bulk-close-btn bulk-name bulk-price bulk-stock-info bulk-available-stock bulk-quantity bulk-amount bulk-total bulk-error bulk-cancel bulk-accept '
@@ -175,6 +181,11 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
     get('product-image-error').hidden = true;
     get('payment-method').tagName = 'SELECT';
     get('payment-method').value = 'cash';
+    for (const method of ['cash', 'card', 'transfer', 'credit']) {
+        elements.set(`payment-mixed-${method}`, Object.assign(element('INPUT'), { value: '0.00' }));
+    }
+    get('payment-credit-new').checked = false;
+    get('payment-credit-search-form').contains = (target) => target === get('payment-credit-query');
     const cashIn = element('BUTTON');
     cashIn.dataset.cashOpen = 'in';
     const cashOut = element('BUTTON');
@@ -201,8 +212,8 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
     });
     get('pos-config').textContent = JSON.stringify({
         permissions: { wholesale: true, discount: true, price_edit: true, tickets_own: canPrint }, csrf: 'test', lastSale,
-        routes: { search: '/search', store: '/store', show: '/sale/__SALE__', charge: '/sale/__SALE__/charge', pending: '/pending',
-            dayList: '/day-sales', ticket: '/ticket/__SALE__', ticketData: ticket ? '/ticket-data/__SALE__' : undefined },
+         routes: { search: '/search', store: '/store', show: '/sale/__SALE__', charge: '/sale/__SALE__/charge', pending: '/pending',
+            creditCustomers: '/credit-customers', dayList: '/day-sales', ticket: '/ticket/__SALE__', ticketData: ticket ? '/ticket-data/__SALE__' : undefined },
     });
     vm.runInNewContext(source, {
         document, numeral, URLSearchParams, printTicketFrame: (request) => printRequests.push(request),
@@ -231,12 +242,28 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
                     json: async () => searchPage ? searchPage(new URLSearchParams(url.split('?')[1])) : { products },
                 };
             }
+            if (url.startsWith('/credit-customers?')) {
+                const query = new URLSearchParams(url.split('?')[1]).get('q');
+                creditQueries.push(query);
+                return { ok: true, json: async () => ({ customers: await creditSearch(query) }) };
+            }
             return { ok: true, json: async () => ({ sale: pending }) };
         },
     }, { filename: 'resources/js/pos/pos.js' });
     await setImmediate();
     return {
-        get, requests, confirmations, printRequests, document, element, exact, frequentButtons, moreButton, resultStatus,
+        get, requests, creditQueries, confirmations, printRequests, document, element, exact, frequentButtons, moreButton, resultStatus,
+        async paymentMethod(method) {
+            get('payment-method').value = method;
+            await get('payment-method').emit('change');
+        },
+        async mixedAmounts(amounts) {
+            for (const [method, value] of Object.entries(amounts)) {
+                const input = get(`payment-mixed-${method}`);
+                input.value = value;
+                await input.emit('input');
+            }
+        },
         async selectDaySale(id) {
             const row = element('TR');
             row.dataset.daySale = String(id);
@@ -376,6 +403,23 @@ test('saving a pending sale or failing to charge never requests printing', async
     assert.deepEqual(rejected.printRequests, []);
 });
 
+test('a new sale defaults to cash after charging the previous sale by card', async () => {
+    const ui = await pos();
+    await ui.scan();
+    await ui.get('pos-charge').click();
+    ui.get('payment-method').value = 'card';
+    await ui.get('payment-method').emit('change');
+    await ui.get('payment-confirm').click();
+
+    await ui.scan();
+    await ui.get('pos-charge').click();
+
+    assert.equal(ui.get('payment-method').value, 'cash');
+    assert.equal(ui.get('payment-amount-group').style.display, 'block');
+    await ui.get('payment-confirm').click();
+    assert.deepEqual(ui.requests.map(({ payload }) => payload.payment_method), ['card', 'cash']);
+});
+
 for (const method of ['card', 'transfer']) {
     test(`${method}: changing from insufficient cash enables confirmation and submits the total`, async () => {
         const ui = await pos();
@@ -400,31 +444,187 @@ for (const method of ['card', 'transfer']) {
     });
 }
 
-test('cash and mixed retain insufficient-payment checks, change and exact amount', async () => {
+test('cash retains insufficient-payment checks, change and exact amount', async () => {
     const ui = await pos();
     await ui.scan();
     await ui.get('pos-charge').click();
-    ui.get('payment-method').value = 'card';
-    await ui.get('payment-method').emit('change');
-    for (const method of ['cash', 'mixed']) {
-        ui.get('payment-method').value = method;
-        await ui.get('payment-method').emit('change');
-        assert.equal(ui.get('payment-amount-group').style.display, 'block');
-        ui.get('payment-amount').value = '99';
-        await ui.get('payment-amount').emit('input');
-        await ui.get('payment-confirm').click();
-        assert.equal(ui.requests.length, 0);
-        assert.equal(ui.get('payment-confirm').disabled, true);
-        assert.match(ui.get('payment-error').textContent, /Faltan \$1\.00/);
-        ui.get('payment-amount').value = '150';
-        await ui.get('payment-amount').emit('input');
-        assert.equal(ui.get('payment-change').textContent, '$50.00');
-        assert.equal(ui.get('payment-confirm').disabled, false);
-        await ui.exact.click();
-        assert.equal(ui.get('payment-amount').value, '100.00');
-    }
+    await ui.paymentMethod('card');
+    await ui.paymentMethod('cash');
+    assert.equal(ui.get('payment-amount-group').style.display, 'block');
+    ui.get('payment-amount').value = '99';
+    await ui.get('payment-amount').emit('input');
+    await ui.get('payment-confirm').click();
+    assert.equal(ui.requests.length, 0);
+    assert.equal(ui.get('payment-confirm').disabled, true);
+    assert.match(ui.get('payment-error').textContent, /Faltan \$1\.00/);
+    ui.get('payment-amount').value = '150';
+    await ui.get('payment-amount').emit('input');
+    assert.equal(ui.get('payment-change').textContent, '$50.00');
+    assert.equal(ui.get('payment-confirm').disabled, false);
+    await ui.exact.click();
+    assert.equal(ui.get('payment-amount').value, '100.00');
     await ui.get('payment-confirm').click();
     assert.equal(ui.requests[0].payload.amount_paid, 100);
+});
+
+test('mixed payments send four decimal amounts and a selected account, then reset the next sale', async () => {
+    const ui = await pos({ creditSearch: () => [{ id: 12, name: 'Ana <Ríos>', phone: '555 1200' }] });
+    await ui.custom('Servicio', 1000);
+    await ui.get('pos-charge').click();
+    await ui.paymentMethod('mixed');
+    assert.equal(ui.get('payment-amount-group').style.display, 'none');
+    assert.equal(ui.get('payment-mixed').hidden, false);
+    assert.equal(ui.get('payment-credit-fields').hidden, true);
+    for (const method of ['cash', 'card', 'transfer', 'credit']) {
+        assert.equal(ui.get(`payment-mixed-${method}`).value, '0.00');
+    }
+    await ui.mixedAmounts({ cash: '400', card: '300', transfer: '200', credit: '150' });
+    assert.equal(ui.get('payment-change').textContent, '$50.00');
+    assert.equal(ui.get('payment-remaining').textContent, '$0.00');
+    assert.equal(ui.get('payment-confirm').disabled, true);
+
+    ui.get('payment-credit-query').focus();
+    ui.get('payment-credit-query').value = ' Ana <Ríos> ';
+    await ui.get('payment-credit-search-form').emit('submit');
+    assert.deepEqual(ui.creditQueries, ['Ana <Ríos>']);
+    assert.equal(ui.get('payment-credit-matches').hidden, false);
+    assert.equal(ui.document.activeElement, ui.get('payment-credit-customer'));
+    assert.equal(ui.get('payment-credit-customer').children[1].textContent, 'Ana <Ríos> · 555 1200 · #12');
+    assert.equal(ui.get('payment-confirm').disabled, true);
+    ui.get('payment-credit-customer').value = '12';
+    await ui.get('payment-credit-customer').emit('change');
+    await ui.get('payment-confirm').click();
+
+    const [{ url, payload }] = ui.requests;
+    assert.equal(url, '/store');
+    assert.equal(payload.status, 'paid');
+    assert.equal(payload.payment_method, 'mixed');
+    assert.deepEqual(payload.payment_breakdown, { cash: '400.00', card: '300.00', transfer: '200.00', credit: '150.00' });
+    assert.equal(payload.customer_credit_id, '12');
+    assert.equal('customer_name' in payload, false);
+    assert.equal('amount_paid' in payload, false);
+
+    await ui.scan();
+    await ui.get('pos-charge').click();
+    assert.equal(ui.get('payment-method').value, 'cash');
+    await ui.paymentMethod('mixed');
+    for (const method of ['cash', 'card', 'transfer', 'credit']) {
+        assert.equal(ui.get(`payment-mixed-${method}`).value, '0.00');
+    }
+    assert.equal(ui.get('payment-credit-customer').value, '');
+    assert.equal(ui.get('payment-credit-query').value, '');
+});
+
+test('a pending mixed charge balances cents against the saved total and sends a new customer', async () => {
+    const ui = await pos({ pending: {
+        id: 41, total: '0.30', payment_method: 'mixed',
+        items: [{ product_id: 7, name: 'Aceite', unit_price: 100, quantity: 1, tax_rate: 0 }],
+    } });
+    assert.equal(ui.document.activeElement, ui.get('payment-mixed-cash'));
+    await ui.mixedAmounts({ cash: '', transfer: ',10', credit: '.20' });
+    assert.equal(ui.get('payment-change').textContent, '$0.00');
+    assert.equal(ui.get('payment-remaining').textContent, '$0.00');
+    assert.equal(ui.get('payment-confirm').disabled, true);
+
+    ui.get('payment-credit-new').checked = true;
+    await ui.get('payment-credit-new').emit('change');
+    assert.equal(ui.document.activeElement, ui.get('payment-credit-name'));
+    assert.equal(ui.get('payment-credit-search-panel').hidden, true);
+    ui.get('payment-credit-name').value = '  Cliente nuevo  ';
+    await ui.get('payment-credit-name').emit('input');
+    ui.get('payment-credit-phone').value = ' 555 1234 ';
+    await ui.get('payment-credit-phone').emit('input');
+    await ui.get('payment-confirm').click();
+
+    assert.deepEqual(ui.requests, [{ url: '/sale/41/charge', payload: {
+        payment_method: 'mixed',
+        payment_breakdown: { cash: '0.00', card: '0.00', transfer: '0.10', credit: '0.20' },
+        customer_name: 'Cliente nuevo',
+        customer_phone: '555 1234',
+    } }]);
+    assert.deepEqual(ui.creditQueries, []);
+});
+
+test('mixed payments report missing cents and block invalid amounts or electronic overpayment', async () => {
+    const ui = await pos();
+    await ui.scan();
+    await ui.get('pos-charge').click();
+    await ui.paymentMethod('mixed');
+
+    await ui.mixedAmounts({ cash: '70.00', card: '29.99' });
+    assert.equal(ui.get('payment-remaining').textContent, '$0.01');
+    assert.equal(ui.get('payment-confirm').disabled, true);
+    await ui.mixedAmounts({ card: '100.01' });
+    assert.match(ui.get('payment-error').textContent, /no pueden superar el total/);
+    assert.equal(ui.get('payment-change').textContent, '$0.00');
+    assert.equal(ui.get('payment-confirm').disabled, true);
+    for (const invalid of ['-1', '1.001', '1e2']) {
+        await ui.mixedAmounts({ card: invalid });
+        assert.match(ui.get('payment-error').textContent, /hasta dos decimales/);
+        assert.equal(ui.get('payment-confirm').disabled, true);
+    }
+    await ui.mixedAmounts({ cash: '9999999999.99', card: '1.00' });
+    assert.match(ui.get('payment-error').textContent, /supera el máximo permitido/);
+    assert.equal(ui.get('payment-confirm').disabled, true);
+    await ui.get('payment-confirm').emit('click');
+    assert.deepEqual(ui.requests, []);
+});
+
+test('clearing mixed credit erases customer details and ignores late search results', async () => {
+    let respond;
+    const ui = await pos({ creditSearch: () => new Promise((resolve) => { respond = resolve; }) });
+    await ui.scan();
+    await ui.get('pos-charge').click();
+    await ui.paymentMethod('mixed');
+    await ui.get('payment-credit-search-form').emit('submit');
+    assert.deepEqual(ui.creditQueries, []);
+    await ui.mixedAmounts({ cash: '70', card: '30', credit: '1' });
+
+    ui.get('payment-credit-query').value = 'Ana';
+    const search = ui.get('payment-credit-search-form').emit('submit');
+    ui.get('payment-credit-new').checked = true;
+    await ui.get('payment-credit-new').emit('change');
+    ui.get('payment-credit-name').value = 'Otro cliente';
+    ui.get('payment-credit-phone').value = '123';
+    await ui.mixedAmounts({ credit: '0' });
+    respond([{ id: 12, name: 'Ana', phone: null }]);
+    await search;
+
+    assert.equal(ui.get('payment-credit-fields').hidden, true);
+    assert.equal(ui.get('payment-credit-matches').hidden, true);
+    assert.equal(ui.get('payment-credit-customer').children.length, 0);
+    assert.equal(ui.get('payment-credit-query').value, '');
+    assert.equal(ui.get('payment-credit-new').checked, false);
+    assert.equal(ui.get('payment-credit-name').value, '');
+    assert.equal(ui.get('payment-credit-phone').value, '');
+    await ui.get('payment-confirm').click();
+    assert.deepEqual(ui.requests[0].payload.payment_breakdown, { cash: '70.00', card: '30.00', transfer: '0.00', credit: '0.00' });
+    assert.equal(Object.keys(ui.requests[0].payload).some((key) => key.startsWith('customer_')), false);
+});
+
+test('a rejected mixed charge keeps the amounts, quick customer and idempotency key for retry', async () => {
+    const ui = await pos({ rejectPayment: true });
+    await ui.scan();
+    await ui.get('pos-charge').click();
+    await ui.paymentMethod('mixed');
+    await ui.mixedAmounts({ cash: '40', card: '30', credit: '30' });
+    ui.get('payment-credit-new').checked = true;
+    await ui.get('payment-credit-new').emit('change');
+    ui.get('payment-credit-name').value = 'Cliente nuevo';
+    await ui.get('payment-credit-name').emit('input');
+
+    await ui.get('payment-confirm').click();
+    assert.equal(ui.get('payment-dialog').open, true);
+    assert.match(ui.get('payment-error').textContent, /Cobro rechazado/);
+    await ui.get('payment-dialog').cancel();
+    await ui.get('pos-charge').click();
+    assert.equal(ui.get('payment-method').value, 'mixed');
+    await ui.get('payment-confirm').click();
+
+    assert.equal(ui.requests.length, 2);
+    assert.deepEqual(ui.requests[1], ui.requests[0]);
+    assert.equal(ui.requests[1].payload.customer_name, 'Cliente nuevo');
+    assert.equal('customer_phone' in ui.requests[1].payload, false);
 });
 
 test('custom lines keep separate prices and submit the edited custom price', async () => {

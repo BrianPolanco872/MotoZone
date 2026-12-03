@@ -10,6 +10,7 @@ use App\Models\SaleItem;
 use App\Models\SaleReturn;
 use App\Models\StockMovement;
 use App\Models\User;
+use App\Services\CustomerCreditService;
 use App\Services\DailyCutService;
 use App\Services\ReturnService;
 use App\Services\SaleService;
@@ -313,6 +314,43 @@ class PosReturnsTest extends TestCase
         $this->assertSame(0.02, (float) CashMovement::query()->where('category', 'refund')->sum('amount'));
         $this->assertSame(0.003, $item->fresh()->returned_quantity);
         $this->assertSame(1, $product->fresh()->stock);
+    }
+
+    public function test_mixed_approval_recalculates_pending_credit_using_real_payments_made_after_the_request(): void
+    {
+        $this->freezeTime();
+        $employee = $this->employee();
+        $admin = User::factory()->create()->assignRole('admin');
+        $product = Product::factory()->create(['price' => 100, 'stock' => 10, 'track_inventory' => true]);
+        $sale = app(SaleService::class)->create($employee, [
+            'idempotency_key' => 'mixed-return-after-payment',
+            'payment_method' => 'mixed',
+            'payment_breakdown' => ['cash' => '30.00', 'card' => '40.00', 'transfer' => '30.00', 'credit' => '100.00'],
+            'customer_name' => 'Crédito con abono',
+            'items' => [['product_id' => $product->id, 'quantity' => 2]],
+        ]);
+        $item = $sale->items->sole();
+        $credit = $sale->customerCredit()->sole();
+        $return = $this->requestItemReturn($employee, $sale, $item, 1);
+        app(CustomerCreditService::class)->pay($credit, $employee, '35.00', 'card', 'mixed-return-card-payment');
+
+        $approval = route('pos.returns.approve', $return);
+        $this->actingAs($admin)->get(route('pos.returns.index'))
+            ->assertOk()->assertSee('Ajuste de adeudo: $65.00')->assertSee('Reintegro: $35.00');
+        $this->putJson($approval)->assertUnprocessable()->assertJsonValidationErrors('refund');
+        $this->assertSame(6500, $credit->fresh()->balance_cents);
+        $this->assertSame(SaleReturn::STATUS_PENDING, $return->fresh()->status);
+        $this->assertSame(8, $product->fresh()->stock);
+
+        $this->putJson($approval, ['refund' => ['card' => '35.00']])->assertRedirect();
+
+        $this->assertSame(['cash' => 0, 'card' => 3500, 'transfer' => 0, 'credit' => 6500, 'christmas_cash' => 0], $return->fresh()->refund_breakdown);
+        $this->assertSame('100.00', $return->fresh()->total);
+        $this->assertSame(0, $credit->fresh()->balance_cents);
+        $this->assertSame(3500, $credit->fresh()->load('payments')->paidCents());
+        $this->assertDatabaseCount('customer_payments', 1);
+        $this->assertSame(9, $product->fresh()->stock);
+        $this->assertDatabaseMissing('cash_movements', ['sale_id' => $sale->id, 'category' => 'refund']);
     }
 
     public function test_approval_of_overlapping_pending_bulk_returns_returns_422_without_exceeding_quantity_or_cash(): void

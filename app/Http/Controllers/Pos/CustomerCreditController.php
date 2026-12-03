@@ -26,7 +26,7 @@ class CustomerCreditController extends Controller
         $showSettled = (bool) ($filters['settled'] ?? false);
 
         $credits = CustomerCredit::query()
-            ->with(['payments.user'])
+            ->with(['creator', 'payments.user'])
             ->when($q !== '', fn ($query) => $query->where('customer_name', 'like', "%{$q}%"))
             ->when(! $showSettled, fn ($query) => $query->pending())
             ->orderByRaw("CASE WHEN status = 'pending' THEN 0 ELSE 1 END")
@@ -63,6 +63,31 @@ class CustomerCreditController extends Controller
             ]);
 
         return response()->json(['products' => $products]);
+    }
+
+    public function lookup(Request $request): JsonResponse
+    {
+        $data = $request->validate(['q' => ['nullable', 'string', 'max:150']]);
+        $term = trim(str_replace(['%', '_', '\\'], '', $data['q'] ?? ''));
+
+        if (mb_strlen($term) < 2) {
+            return response()->json(['customers' => []]);
+        }
+
+        $customers = CustomerCredit::query()
+            ->where(fn ($query) => $query->whereLike('customer_name', "%{$term}%")
+                ->orWhereLike('customer_phone', "%{$term}%"))
+            ->orderBy('customer_name')
+            ->orderByDesc('id')
+            ->limit(12)
+            ->get(['id', 'customer_name', 'customer_phone'])
+            ->map(fn (CustomerCredit $credit): array => [
+                'id' => $credit->id,
+                'name' => $credit->customer_name,
+                'phone' => $credit->customer_phone,
+            ]);
+
+        return response()->json(['customers' => $customers]);
     }
 
     public function store(StoreCustomerCreditRequest $request, CustomerCreditService $service): RedirectResponse

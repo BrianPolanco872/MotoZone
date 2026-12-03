@@ -356,3 +356,15 @@ plan-pos-descuentos-selectivos-01 -> se_apoya_en -> plan-pos-mayoreo-por-renglon
 plan-pos-descuentos-selectivos-01 -> requiere_permiso -> permiso-pos-discount
 plan-pos-descuentos-selectivos-01 -> implementado_por -> fix-pos-descuentos-selectivos-01
 fix-pos-descuentos-selectivos-01 -> implementa_feature -> feature-pos-descuentos-selectivos-01
+feature-cobros-efectivo-default-01 -> implemented_by_plan -> plan-cobros-efectivo-default-01
+plan-cobros-efectivo-default-01 -> implementa_feature -> feature-cobros-efectivo-default-01
+plan-cobros-efectivo-default-01 -> implementado_por -> fix-cobros-efectivo-default-01
+fix-cobros-efectivo-default-01 -> implementa_feature -> feature-cobros-efectivo-default-01
+feature-pos-pagos-mixtos-01 -> implemented_by_plan -> plan-pos-pagos-mixtos-01
+plan-pos-pagos-mixtos-01 -> implementa_feature -> feature-pos-pagos-mixtos-01
+plan-pos-pagos-mixtos-01 -> se_apoya_en -> plan-tickets-termicos-5sprinter-01
+plan-pos-pagos-mixtos-01 -> se_apoya_en -> plan-cobros-efectivo-default-01
+plan-pos-pagos-mixtos-01 -> se_apoya_en -> plan-cartera-abonos-metodos-corte-01
+plan-pos-pagos-mixtos-01 -> se_apoya_en -> plan-ventas-navidad-separadas-01
+plan-pos-pagos-mixtos-01 -> implementado_por -> fix-pos-pagos-mixtos-01
+fix-pos-pagos-mixtos-01 -> implementa_feature -> feature-pos-pagos-mixtos-01

@@ -34,10 +34,11 @@
                         <th scope="col" class="px-4 py-3 text-center">Presencia</th>
                         <th scope="col" class="px-4 py-3 text-center">Estado del día</th>
                         <th scope="col" class="px-4 py-3 text-right">Tickets</th>
-                        <th scope="col" class="px-4 py-3 text-right font-bold text-mz-text-primary">Ventas del vendedor</th>
-                        <th scope="col" class="px-4 py-3 text-right text-mz-success">Efectivo cobrado</th>
+                        <th scope="col" class="px-4 py-3 text-right font-bold text-mz-text-primary">Ventas totales</th>
+                        <th scope="col" class="px-4 py-3 text-right text-mz-success">Efectivo a gaveta</th>
                         <th scope="col" class="px-4 py-3 text-right text-cyan-400 pos-day:text-cyan-800">Ventas electrónicas</th>
-                        <th scope="col" class="px-4 py-3 text-right text-mz-error">Devoluciones pagadas</th>
+                        <th scope="col" class="px-4 py-3 text-right">Crédito otorgado</th>
+                        <th scope="col" class="px-4 py-3 text-right text-mz-error">Devoluciones en efectivo</th>
                         <th scope="col" class="px-4 py-3 text-right text-mz-warning">Salidas</th>
                         <th scope="col" class="px-4 py-3 text-right font-bold text-mz-accent-primary">En Gaveta</th>
                         <th scope="col" class="px-4 py-3 text-right">Corte</th>
@@ -98,9 +99,19 @@
                             </td>
                             <td class="px-4 py-3.5 text-right font-semibold text-mz-success tabular-nums">
                                 {{ $money($row['cash']) }}
+                                @if (isset($row['sales_cash']))
+                                    <p class="whitespace-nowrap text-xs font-normal text-mz-text-muted">Contado: {{ $money($row['sales_cash']) }}</p>
+                                @endif
                             </td>
                             <td class="px-4 py-3.5 text-right font-semibold text-cyan-400 pos-day:text-cyan-800 tabular-nums">
                                 {{ $money($row['other_payments'] ?? 0) }}
+                                @if (isset($row['sales_card']))
+                                    <p class="whitespace-nowrap text-xs font-normal text-mz-text-muted">Tarjeta: {{ $money($row['sales_card']) }}</p>
+                                    <p class="whitespace-nowrap text-xs font-normal text-mz-text-muted">Transferencia: {{ $money($row['sales_transfer']) }}</p>
+                                @endif
+                            </td>
+                            <td class="px-4 py-3.5 text-right tabular-nums">
+                                {{ isset($row['credit_granted']) ? $money($row['credit_granted']) : '—' }}
                             </td>
                             <td class="px-4 py-3.5 text-right font-medium text-mz-error tabular-nums">
                                 @if((float)$row['refunds'] > 0)
@@ -146,9 +157,19 @@
                         </td>
                         <td class="px-4 py-4 text-right tabular-nums font-bold text-mz-success">
                             {{ $money($total['cash'] ?? 0) }}
+                            @if (isset($total['sales_cash']))
+                                <p class="whitespace-nowrap text-xs font-normal text-mz-text-muted">Contado: {{ $money($total['sales_cash']) }}</p>
+                            @endif
                         </td>
                         <td class="px-4 py-4 text-right tabular-nums font-bold text-cyan-400 pos-day:text-cyan-800">
                             {{ $money($total['other_payments'] ?? 0) }}
+                            @if (isset($total['sales_card']))
+                                <p class="whitespace-nowrap text-xs font-normal text-mz-text-muted">Tarjeta: {{ $money($total['sales_card']) }}</p>
+                                <p class="whitespace-nowrap text-xs font-normal text-mz-text-muted">Transferencia: {{ $money($total['sales_transfer']) }}</p>
+                            @endif
+                        </td>
+                        <td class="px-4 py-4 text-right tabular-nums">
+                            {{ isset($total['credit_granted']) ? $money($total['credit_granted']) : '—' }}
                         </td>
                         <td class="px-4 py-4 text-right tabular-nums font-semibold text-mz-error">
                             @if((float)($total['refunds'] ?? 0) > 0)

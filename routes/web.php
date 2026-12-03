@@ -46,6 +46,7 @@ Route::middleware(['auth', 'active', 'permission:pos.access'])->prefix('pos')->n
     });
 
     Route::middleware('permission:pos.sell')->group(function () {
+        Route::get('/clientes-de-credito', [PosCustomerCreditController::class, 'lookup'])->name('sales.credit-customers');
         Route::post('/ventas', [PosSaleController::class, 'store'])->name('sales.store');
         Route::post('/ventas/{sale}/cobrar', [PosSaleController::class, 'charge'])->name('sales.charge');
     });

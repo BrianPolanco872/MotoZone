@@ -2,15 +2,8 @@
 
 namespace App\Http\Requests\Pos;
 
-use Illuminate\Foundation\Http\FormRequest;
-
-class ChargePendingSaleRequest extends FormRequest
+class ChargePendingSaleRequest extends MixedPaymentRequest
 {
-    public function authorize(): bool
-    {
-        return $this->user()?->can('pos.sell') ?? false;
-    }
-
     protected function prepareForValidation(): void
     {
         $this->merge([
@@ -27,6 +20,7 @@ class ChargePendingSaleRequest extends FormRequest
         return [
             'amount_paid' => ['nullable', 'numeric', 'min:0'],
             'payment_method' => ['nullable', 'string', 'in:cash,card,transfer,mixed'],
+            ...$this->mixedPaymentRules(true),
         ];
     }
 }

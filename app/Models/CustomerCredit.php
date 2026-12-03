@@ -19,6 +19,7 @@ class CustomerCredit extends Model
     public const METHODS = ['cash', 'card', 'transfer'];
 
     protected $fillable = [
+        'sale_id',
         'customer_name',
         'customer_phone',
         'description',
@@ -43,6 +44,11 @@ class CustomerCredit extends Model
         return $this->hasMany(CustomerPayment::class)->latest('happened_at')->latest('id');
     }
 
+    public function sale(): BelongsTo
+    {
+        return $this->belongsTo(Sale::class);
+    }
+
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
@@ -50,7 +56,13 @@ class CustomerCredit extends Model
 
     public function paidCents(): int
     {
-        return max(0, $this->total_cents - $this->balance_cents);
+        if ($this->sale_id === null) {
+            return max(0, $this->total_cents - $this->balance_cents);
+        }
+
+        $payments = $this->relationLoaded('payments') ? $this->payments : $this->payments()->get(['amount']);
+
+        return $payments->sum(fn (CustomerPayment $payment): int => (int) str_replace('.', '', $payment->amount));
     }
 
     public function isSettled(): bool

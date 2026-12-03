@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\CustomerCredit;
 use App\Models\CustomerPayment;
 use App\Models\DailyCut;
+use App\Models\Sale;
 use App\Models\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
@@ -108,6 +109,48 @@ class CustomerCreditService
 
             return $credit->fresh();
         });
+    }
+
+    /**
+     * The calling sale holds the day lock and the database transaction.
+     *
+     * @param  array{customer_credit_id?: int, customer_name?: string, customer_phone?: ?string}  $customer
+     */
+    public function createForSale(Sale $sale, User $user, int $creditCents, array $customer): CustomerCredit
+    {
+        $source = isset($customer['customer_credit_id'])
+            ? CustomerCredit::query()->find($customer['customer_credit_id'])
+            : null;
+
+        if (isset($customer['customer_credit_id']) && ! $source) {
+            throw ValidationException::withMessages(['customer_credit_id' => 'La cuenta seleccionada ya no está disponible.']);
+        }
+
+        $name = $source?->customer_name ?? trim($customer['customer_name'] ?? '');
+
+        if ($name === '') {
+            throw ValidationException::withMessages(['customer_credit_id' => 'Selecciona un cliente o registra su nombre para otorgar el crédito.']);
+        }
+
+        $credit = $sale->customerCredit()->create([
+            'customer_name' => $name,
+            'customer_phone' => $source ? $source->customer_phone : ($customer['customer_phone'] ?? null),
+            'description' => "Crédito de la venta {$sale->folio}",
+            'total_cents' => $creditCents,
+            'balance_cents' => $creditCents,
+            'status' => CustomerCredit::STATUS_PENDING,
+            'created_by' => $user->id,
+        ]);
+
+        $this->audit->log([
+            'user' => $user,
+            'action' => 'crear_credito',
+            'entity_type' => 'customer_credit',
+            'entity_id' => $credit->id,
+            'after' => ['sale_id' => $sale->id, 'total_cents' => $creditCents],
+        ]);
+
+        return $credit;
     }
 
     public function pay(CustomerCredit $credit, User $user, string $amount, string $method, string $idempotencyKey): CustomerPayment

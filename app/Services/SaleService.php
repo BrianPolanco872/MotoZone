@@ -4,12 +4,16 @@ namespace App\Services;
 
 use App\Models\AuditLog;
 use App\Models\CashMovement;
+use App\Models\DailyCut;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\StockMovement;
 use App\Models\User;
 use App\Support\Quantity;
+use Brick\Math\BigInteger;
+use Closure;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -20,16 +24,19 @@ class SaleService
         private readonly PricingService $pricing,
         private readonly FolioGenerator $folios,
         private readonly AuditLogService $audit,
+        private readonly DailyCutService $dailyCuts,
+        private readonly CustomerCreditService $credits,
     ) {}
 
     /**
      * Create a paid or pending sale from the POS cart.
      *
-     * @param  array{items: array<int, array{product_id?: int, quantity: int|float|string, unit_price?: float|null, wholesale?: bool, discount_percent?: float|null, is_custom?: bool, custom_name?: string, custom_price?: float}>, status?: string, amount_paid?: float|null, idempotency_key: string, notes?: string|null, payment_method?: string}  $data
+     * @param  array{items: array<int, array{product_id?: int, quantity: int|float|string, unit_price?: float|null, wholesale?: bool, discount_percent?: float|null, is_custom?: bool, custom_name?: string, custom_price?: float}>, status?: string, amount_paid?: float|null, idempotency_key: string, notes?: string|null, payment_method?: string, payment_breakdown?: array<string, int|float|string>, customer_credit_id?: int, customer_name?: string, customer_phone?: ?string}  $data
      */
     public function create(User $user, array $data): Sale
     {
         $status = $data['status'] ?? Sale::STATUS_PAID;
+        $mixed = $status === Sale::STATUS_PAID && ($data['payment_method'] ?? null) === 'mixed';
         $items = $this->normalizeItems($data['items'] ?? []);
 
         if ($items === []) {
@@ -40,14 +47,14 @@ class SaleService
             throw ValidationException::withMessages(['status' => 'El estado de la venta no es válido.']);
         }
 
-        $existing = Sale::query()->where('idempotency_key', $data['idempotency_key'])->first();
+        $existing = $this->existingSale($user, $data['idempotency_key']);
 
         if ($existing) {
             return $existing->load('items');
         }
 
-        return DB::transaction(function () use ($user, $data, $items, $status): Sale {
-            $existing = Sale::query()->where('idempotency_key', $data['idempotency_key'])->first();
+        return $this->persistSale($user, $mixed, function (Carbon $chargedAt) use ($user, $data, $items, $status, $mixed): Sale {
+            $existing = $this->existingSale($user, $data['idempotency_key']);
 
             if ($existing) {
                 return $existing->load('items');
@@ -61,11 +68,14 @@ class SaleService
             }
 
             $totals = $this->totals($preparedItems);
+            $payment = $mixed
+                ? $this->mixedPayment($data['payment_breakdown'] ?? [], $totals['total'], $this->christmasCents($preparedItems))
+                : null;
             $amountPaid = $status === Sale::STATUS_PAID
                 ? round((float) ($data['amount_paid'] ?? $totals['total']), 2)
                 : 0.0;
 
-            if ($status === Sale::STATUS_PAID && $amountPaid < $totals['total']) {
+            if (! $mixed && $status === Sale::STATUS_PAID && $amountPaid < $totals['total']) {
                 throw ValidationException::withMessages(['amount_paid' => 'El pago recibido es menor al total de la venta.']);
             }
 
@@ -79,8 +89,9 @@ class SaleService
                 'amount_paid' => $amountPaid,
                 'change_amount' => round(max(0, $amountPaid - $totals['total']), 2),
                 'idempotency_key' => $data['idempotency_key'],
-                'paid_at' => $status === Sale::STATUS_PAID ? now() : null,
+                'paid_at' => $status === Sale::STATUS_PAID ? $chargedAt : null,
                 'notes' => $data['notes'] ?? null,
+                ...($payment === null ? [] : [...$payment, 'charged_by' => $user->id]),
             ]);
 
             $sale->update(['folio' => $this->folios->forId($sale->id)]);
@@ -92,19 +103,22 @@ class SaleService
             }
 
             if ($status === Sale::STATUS_PAID) {
+                $this->recordMixedPayment($sale, $user, $data);
                 $this->applyStockAndCash($sale, $preparedItems, $products, $user);
             }
 
             return $sale->load('items');
-        }, 3);
+        });
     }
 
     /**
      * Charge a sale that was left pending.
      */
-    public function chargePending(Sale $sale, User $user, ?float $amountPaid = null, ?string $paymentMethod = null): Sale
+    public function chargePending(Sale $sale, User $user, ?float $amountPaid = null, ?string $paymentMethod = null, array $data = []): Sale
     {
-        return DB::transaction(function () use ($sale, $user, $amountPaid, $paymentMethod): Sale {
+        $mixed = ($paymentMethod ?? $sale->payment_method) === 'mixed';
+
+        return $this->persistSale($user, $mixed, function (Carbon $chargedAt) use ($sale, $user, $amountPaid, $paymentMethod, $data, $mixed): Sale {
             $sale = Sale::query()->whereKey($sale->getKey())->lockForUpdate()->firstOrFail();
 
             if (! $sale->isPending()) {
@@ -130,8 +144,11 @@ class SaleService
 
             $total = (float) $sale->total;
             $paid = round($amountPaid ?? $total, 2);
+            $payment = $mixed
+                ? $this->mixedPayment($data['payment_breakdown'] ?? [], $total, $this->christmasCents($sale->items->toArray()))
+                : null;
 
-            if ($paid < $total) {
+            if (! $mixed && $paid < $total) {
                 throw ValidationException::withMessages(['amount_paid' => 'El pago recibido es menor al total de la venta.']);
             }
 
@@ -139,8 +156,9 @@ class SaleService
                 'status' => Sale::STATUS_PAID,
                 'amount_paid' => $paid,
                 'change_amount' => round($paid - $total, 2),
-                'paid_at' => now(),
+                'paid_at' => $chargedAt,
                 'payment_method' => $paymentMethod ?? $sale->payment_method,
+                ...($payment === null ? [] : [...$payment, 'charged_by' => $user->id]),
             ]);
 
             foreach ($items as $item) {
@@ -149,10 +167,116 @@ class SaleService
                 ]);
             }
 
+            $this->recordMixedPayment($sale, $user, $data);
             $this->applyStockAndCash($sale, $items, $products, $user);
 
             return $sale->fresh(['items']);
-        }, 3);
+        });
+    }
+
+    private function existingSale(User $user, string $key): ?Sale
+    {
+        $sale = Sale::query()->where('idempotency_key', $key)->first();
+
+        if ($sale && (int) $sale->user_id !== (int) $user->id) {
+            throw ValidationException::withMessages(['idempotency_key' => 'Ese identificador pertenece a otra venta.']);
+        }
+
+        return $sale;
+    }
+
+    private function persistSale(User $user, bool $mixed, Closure $operation): Sale
+    {
+        $chargedAt = now();
+
+        if (! $mixed) {
+            return DB::transaction(fn (): Sale => $operation($chargedAt), 3);
+        }
+
+        $date = $chargedAt->toDateString();
+
+        return $this->dailyCuts->withDayLock($date, function () use ($user, $date, $chargedAt, $operation): Sale {
+            if (DailyCut::isDayClosed($date) || DailyCut::isDayClosedForUser($date, $user)) {
+                throw ValidationException::withMessages(['sale' => 'El día está cerrado. No se puede registrar el cobro.']);
+            }
+
+            return $operation($chargedAt);
+        });
+    }
+
+    /**
+     * @param  array<string, float|int|string>  $amounts
+     * @return array{payment_breakdown: array{cash: int, card: int, transfer: int, credit: int, christmas_cash: int}, amount_paid: string, change_amount: string}
+     */
+    private function mixedPayment(array $amounts, float $total, int $christmas): array
+    {
+        if ($amounts === []) {
+            throw ValidationException::withMessages(['payment_breakdown' => 'Indica los importes del pago mixto.']);
+        }
+
+        $totalCents = (int) round($total * 100);
+        $card = $this->paymentCents($amounts['card'] ?? 0);
+        $transfer = $this->paymentCents($amounts['transfer'] ?? 0);
+        $credit = $this->paymentCents($amounts['credit'] ?? 0);
+        $cashReceived = $this->paymentCents($amounts['cash'] ?? 0);
+        $cash = $totalCents - $card - $transfer - $credit;
+        $received = $cashReceived + $card + $transfer;
+
+        if ($cash < 0 || $cashReceived < $cash || $received > 999_999_999_999) {
+            throw ValidationException::withMessages(['payment_breakdown' => 'El desglose no cubre exactamente el total aplicado. Solo el efectivo puede generar cambio.']);
+        }
+
+        $christmasCash = $totalCents > 0
+            ? BigInteger::of($cash)->multipliedBy($christmas)->plus(intdiv($totalCents, 2))->quotient($totalCents)->toInt()
+            : 0;
+
+        return [
+            'payment_breakdown' => ['cash' => $cash, 'card' => $card, 'transfer' => $transfer, 'credit' => $credit, 'christmas_cash' => $christmasCash],
+            'amount_paid' => CustomerCreditService::decimal($received),
+            'change_amount' => CustomerCreditService::decimal($cashReceived - $cash),
+        ];
+    }
+
+    private function paymentCents(float|int|string $value): int
+    {
+        if (! preg_match('/\A\d{1,10}(?:\.\d{1,2})?\z/', (string) $value)) {
+            throw ValidationException::withMessages(['payment_breakdown' => 'Usa importes no negativos de hasta dos decimales.']);
+        }
+
+        [$whole, $fraction] = array_pad(explode('.', (string) $value), 2, '');
+
+        return (int) $whole * 100 + (int) str_pad($fraction, 2, '0');
+    }
+
+    /** @param array<int, array<string, mixed>> $items */
+    private function christmasCents(array $items): int
+    {
+        return array_sum(array_map(
+            static fn (array $item): int => mb_strtolower(trim((string) ($item['category_name'] ?? ''))) === 'navidad'
+                ? (int) round((float) $item['line_total'] * 100)
+                : 0,
+            $items,
+        ));
+    }
+
+    /** @param array{customer_credit_id?: int, customer_name?: string, customer_phone?: ?string} $data */
+    private function recordMixedPayment(Sale $sale, User $user, array $data): void
+    {
+        $payment = $sale->payment_breakdown;
+
+        if ($payment === null) {
+            return;
+        }
+
+        $credit = $payment['credit'] > 0 ? $this->credits->createForSale($sale, $user, $payment['credit'], $data) : null;
+
+        $this->audit->log([
+            'user' => $user,
+            'action' => 'cobrar_venta_mixta',
+            'entity_type' => 'sale',
+            'entity_id' => $sale->id,
+            'after' => ['payment_breakdown' => $payment, 'customer_credit_id' => $credit?->id],
+        ]);
     }
 
     public function cancelPending(Sale $sale, User $user): Sale
@@ -439,7 +563,10 @@ class SaleService
                 ? (float) $item['line_total']
                 : 0.0;
         }, $preparedItems)), 2);
-        $cashAmount = round((float) $sale->total - $navidadAmount, 2);
+        $payment = $sale->payment_breakdown;
+        $cashAmount = $payment === null
+            ? round((float) $sale->total - $navidadAmount, 2)
+            : CustomerCreditService::decimal($payment['cash'] - $payment['christmas_cash']);
 
         if ($cashAmount > 0) {
             CashMovement::create([

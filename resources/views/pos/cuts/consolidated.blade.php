@@ -166,14 +166,23 @@
                     <td>Total Ventas</td>
                     <td class="num value">{{ $money($totals['sales'] ?? 0) }}</td>
                 </tr>
+                @if (isset($totals['net_sales']))
+                    <tr><td>Ventas netas</td><td class="num value">{{ $money($totals['net_sales']) }}</td></tr>
+                @endif
                 <tr>
-                    <td>Total Efectivo</td>
+                    <td>Efectivo de ventas en gaveta</td>
                     <td class="num value">{{ $money($totals['cash'] ?? 0) }}</td>
                 </tr>
                 <tr>
-                    <td>Total Electr&oacute;nico / Tarjeta</td>
+                    <td>Total Electr&oacute;nico</td>
                     <td class="num value">{{ $money($totals['other_payments'] ?? 0) }}</td>
                 </tr>
+                @if (isset($totals['sales_card']))
+                    <tr><td>Efectivo de contado</td><td class="num value">{{ $money($totals['sales_cash']) }}</td></tr>
+                    <tr><td>Tarjeta</td><td class="num value">{{ $money($totals['sales_card']) }}</td></tr>
+                    <tr><td>Transferencia</td><td class="num value">{{ $money($totals['sales_transfer']) }}</td></tr>
+                    <tr><td>Crédito otorgado</td><td class="num value">{{ $money($totals['credit_granted']) }}</td></tr>
+                @endif
                 <tr>
                     <td>Salidas / Gastos</td>
                     <td class="num value">{{ $money($totals['cash_out'] ?? 0) }}</td>
@@ -205,9 +214,10 @@
                     <tr>
                         <th>Empleado</th>
                         <th class="num">Tickets</th>
-                        <th class="num">Ventas del vendedor</th>
-                        <th class="num">Efectivo cobrado</th>
+                        <th class="num">Ventas totales</th>
+                        <th class="num">Efectivo a gaveta</th>
                         <th class="num">Ventas electr&oacute;nicas</th>
+                        <th class="num">Crédito otorgado</th>
                         <th class="num">Salidas</th>
                         <th class="num">En Gaveta</th>
                         <th class="center">Estado</th>
@@ -224,6 +234,7 @@
                             <td class="num">{{ $money($row['sales'] ?? 0) }}</td>
                             <td class="num">{{ $money($row['cash'] ?? 0) }}</td>
                             <td class="num">{{ $money($row['other_payments'] ?? 0) }}</td>
+                            <td class="num">{{ isset($row['credit_granted']) ? $money($row['credit_granted']) : '—' }}</td>
                             <td class="num">{{ $money($row['cash_out'] ?? 0) }}</td>
                             <td class="num">{{ $money($row['should_have'] ?? 0) }}</td>
                             <td class="center">
@@ -247,6 +258,7 @@
                         <td class="num">{{ $money($totals['sales'] ?? 0) }}</td>
                         <td class="num">{{ $money($totals['cash'] ?? 0) }}</td>
                         <td class="num">{{ $money($totals['other_payments'] ?? 0) }}</td>
+                        <td class="num">{{ isset($totals['credit_granted']) ? $money($totals['credit_granted']) : '—' }}</td>
                         <td class="num">{{ $money($totals['cash_out'] ?? 0) }}</td>
                         <td class="num">{{ $money($totals['should_have'] ?? 0) }}</td>
                         <td class="center">&mdash;</td>

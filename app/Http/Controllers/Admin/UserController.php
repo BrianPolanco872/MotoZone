@@ -128,6 +128,15 @@ class UserController extends Controller
 
             abort_unless($user->hasRole('empleado'), 403, 'Solo se pueden eliminar empleados.');
 
+            if (DB::table('sales')
+                ->whereNotNull('payment_breakdown')
+                ->where(fn ($query) => $query->where('user_id', $user->id)->orWhere('charged_by', $user->id))
+                ->exists()) {
+                throw ValidationException::withMessages([
+                    'user' => 'No se puede eliminar al empleado porque tiene ventas mixtas vinculadas a su historial.',
+                ]);
+            }
+
             if (DB::table('customer_payments')
                 ->where('user_id', $user->id)
                 ->whereNotNull('customer_credit_id')

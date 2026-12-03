@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Support\Quantity;
 use Carbon\CarbonInterface;
 use Closure;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -21,6 +22,8 @@ use Illuminate\Validation\ValidationException;
 
 class DailyCutService
 {
+    private const SALE_CUT_EMPLOYEE = 'coalesce(case when payment_breakdown is not null then charged_by end, user_id)';
+
     /**
      * Hold the database lock row until the business transaction commits, even if its lease expires.
      */
@@ -58,21 +61,26 @@ class DailyCutService
         $end = $start->copy()->endOfDay();
 
         // ---------- Ventas cobradas (solo efectivo cuenta para dinero en caja) ----------
-        $sales = Sale::query()
-            ->paid()
-            ->whereBetween('paid_at', [$start, $end])
-            ->when($employee, fn ($query) => $query->where('user_id', $employee->id))
+        $sales = $this->reportedSales($start, $end)
+            ->when($employee, fn (Builder $query) => $query->whereRaw(self::SALE_CUT_EMPLOYEE.' = ?', [$employee->id]))
             ->with('items')
             ->get();
 
-        $cashSales = $sales->where('payment_method', 'cash');
-        $nonCashSales = $sales->whereIn('payment_method', ['card', 'transfer']);
-        $mixedSales = $sales->where('payment_method', 'mixed');
+        $legacySales = $sales->whereNull('payment_breakdown');
+        $cashSales = $legacySales->where('payment_method', 'cash');
+        $legacyMixedSales = $legacySales->where('payment_method', 'mixed');
+        $allocatedSales = $sales->whereNotNull('payment_breakdown');
+        $allocatedCashCents = $allocatedSales->sum('payment_breakdown.cash');
+        $allocatedChristmasCashCents = $allocatedSales->sum('payment_breakdown.christmas_cash');
 
-        $salesTotalCash = round((float) $cashSales->sum(fn (Sale $sale): float => (float) $sale->total), 2);
-        $salesTotalNonCash = round((float) $nonCashSales->sum(fn (Sale $sale): float => (float) $sale->total), 2);
-        $salesTotalMixed = round((float) $mixedSales->sum('total'), 2);
-        $salesTotalAll = round($salesTotalCash + $salesTotalNonCash + $salesTotalMixed, 2);
+        $legacyCashTotal = round((float) $cashSales->sum('total'), 2);
+        $salesTotalCash = round($legacyCashTotal + $allocatedCashCents / 100, 2);
+        $salesTotalCard = round($legacySales->where('payment_method', 'card')->sum('total') + $allocatedSales->sum('payment_breakdown.card') / 100, 2);
+        $salesTotalTransfer = round($legacySales->where('payment_method', 'transfer')->sum('total') + $allocatedSales->sum('payment_breakdown.transfer') / 100, 2);
+        $salesTotalCredit = $allocatedSales->sum('payment_breakdown.credit') / 100.0;
+        $salesTotalNonCash = round($salesTotalCard + $salesTotalTransfer, 2);
+        $salesTotalMixed = round((float) $legacyMixedSales->sum('total'), 2);
+        $salesTotalAll = round((float) $sales->whereIn('payment_method', ['cash', 'card', 'transfer', 'mixed'])->sum('total'), 2);
 
         $salesSubtotal = round((float) $sales->sum(fn (Sale $sale): float => (float) $sale->subtotal), 2);
         $salesTax = round((float) $sales->sum(fn (Sale $sale): float => (float) $sale->tax_total), 2);
@@ -117,10 +125,10 @@ class DailyCutService
         $supplierPayments = round((float) $supplierPaymentsAll->where('method', 'cash')->sum('amount'), 2);
 
         // ---------- Devoluciones aprobadas ----------
-        $returns = SaleReturn::query()
-            ->where('status', SaleReturn::STATUS_APPROVED)
-            ->whereBetween('approved_at', [$start, $end])
-            ->when($employee, fn ($query) => $query->whereHas('sale', fn ($saleQuery) => $saleQuery->where('user_id', $employee->id)))
+        $approvedReturns = $this->approvedReturns($start, $end);
+        $returns = (clone $approvedReturns)
+            ->when($employee, fn (Builder $query) => $query->whereHas('sale', fn (Builder $saleQuery) => $saleQuery
+                ->whereRaw(self::SALE_CUT_EMPLOYEE.' = ?', [$employee->id])))
             ->with('items.saleItem')
             ->get();
 
@@ -133,12 +141,13 @@ class DailyCutService
         $navidadCashFromSales = round((float) $cashSales->sum(fn (Sale $sale): float => $this->navidadAmount($sale)), 2);
         $computerCashSales = $employee
             ? round((float) Sale::query()->paid()->where('payment_method', 'cash')
+                ->whereNull('payment_breakdown')
                 ->whereBetween('paid_at', [$start, $end])
                 ->whereHas('cashMovements', fn ($query) => $query
                     ->where('type', 'in')->where('category', 'sale')->where('user_id', $employee->id)
                     ->whereBetween('happened_at', [$start, $end]))
                 ->sum('total'), 2)
-            : $salesTotalCash;
+            : $legacyCashTotal;
         // Navidad se reporta en su propio panel, nunca dentro del dinero de caja.
         $navidadCashForComputer = $navidadCashFromSales;
         if ($employee) {
@@ -147,14 +156,20 @@ class DailyCutService
             $navidadCashForComputer = round((float) $cashSales->whereIn('id', $employeeSaleIds)
                 ->sum(fn (Sale $sale): float => $this->navidadAmount($sale)), 2);
         }
-        $computerCashSales = round($computerCashSales - $navidadCashForComputer, 2);
+        $computerCashSales = round($computerCashSales - $navidadCashForComputer + ($allocatedCashCents - $allocatedChristmasCashCents) / 100, 2);
         // Pagos de clientes en efectivo (manual category customer_payment)
         $computerCustomerPayments = $customerPayments;
         // Egresos: devoluciones + salidas (proveedores, gastos, retiros, otros)
-        $computerRefunds = $employee
-            ? round((float) SaleReturn::query()->where('status', SaleReturn::STATUS_APPROVED)
-                ->where('approved_by', $employee->id)->whereBetween('approved_at', [$start, $end])->sum('total'), 2)
-            : $refunds;
+        $cashRefunds = $employee
+            ? $approvedReturns->where('approved_by', $employee->id)->get(['total', 'refund_breakdown'])
+            : $returns;
+        $computerRefunds = round((float) $cashRefunds->sum(function (SaleReturn $return): float {
+            $breakdown = $return->refund_breakdown;
+
+            return $breakdown === null
+                ? (float) $return->total
+                : ($breakdown['cash'] - $breakdown['christmas_cash']) / 100;
+        }), 2);
         $computerCashOut = round($supplierPayments + $expenses + $withdrawals + $otherOut, 2);
 
         $computerSubtotal = round(
@@ -166,11 +181,15 @@ class DailyCutService
         // Incluye la categoría automática 'sale' (ventas en efectivo) y 'refund' (devoluciones)
         $cashBoxIn = round($initial + $change + $otherIn, 2);
         // Ventas en efectivo registradas como movimiento de caja (categoría 'sale')
-        $cashSaleMovements = $cash->filter(fn (CashMovement $movement): bool => $movement->sale?->isPaid()
-            && $movement->sale->payment_method === 'cash');
+        $saleMovements = $cash->where('type', 'in')->where('category', 'sale');
+        $legacyCashMovements = $saleMovements->whereNull('sale.payment_breakdown')
+            ->filter(fn (CashMovement $movement): bool => $movement->sale?->isPaid() && $movement->sale->payment_method === 'cash')
+            ->loadMissing('sale.items');
+        $allocatedCashMovements = $saleMovements->whereNotNull('sale.payment_breakdown')
+            ->whereIn('sale.status', [Sale::STATUS_PAID, Sale::STATUS_CANCELLED]);
         $boxSalesMovements = round(
-            $this->sumMovement($cashSaleMovements, 'in', 'sale')
-                - $this->navidadFromCashMovements($cashSaleMovements),
+            $legacyCashMovements->sum('amount') - $this->navidadFromCashMovements($legacyCashMovements)
+                + $allocatedCashMovements->sum('amount'),
             2
         );
         // Pagos de clientes
@@ -250,8 +269,8 @@ class DailyCutService
 
         // ---------- Conciliación ----------
         $difference = round($cashBoxSubtotal - $computerSubtotal, 2);
-        $hasUnallocatedMixed = $mixedSales->isNotEmpty() || $cash->where('type', 'in')->where('category', 'sale')
-            ->contains(fn (CashMovement $movement): bool => $movement->sale?->payment_method === 'mixed');
+        $hasUnallocatedMixed = $legacyMixedSales->isNotEmpty() || $saleMovements
+            ->whereNull('sale.payment_breakdown')->contains('sale.payment_method', 'mixed');
         $warning = $hasUnallocatedMixed
             ? 'Hay pagos mixtos sin desglose de efectivo. El efectivo de esos pagos no está determinado.'
             : null;
@@ -266,6 +285,9 @@ class DailyCutService
                 'subtotal' => $salesSubtotal,
                 'tax' => $salesTax,
                 'total_cash' => $salesTotalCash,
+                'total_card' => $salesTotalCard,
+                'total_transfer' => $salesTotalTransfer,
+                'total_credit' => $salesTotalCredit,
                 'total_non_cash' => $salesTotalNonCash,
                 'total_mixed' => $salesTotalMixed,
                 'total' => $salesTotalAll,
@@ -403,37 +425,11 @@ class DailyCutService
         );
 
         // Employee cuts
-        $employeeIds = Sale::query()
-            ->paid()
-            ->whereBetween('paid_at', [$start, $end])
-            ->distinct()
-            ->pluck('user_id')
-            ->merge(
-                CashMovement::query()
-                    ->whereBetween('happened_at', [$start, $end])
-                    ->distinct()
-                    ->pluck('user_id')
-            );
-
-        $approvedReturns = SaleReturn::query()
-            ->where('status', SaleReturn::STATUS_APPROVED)
-            ->whereBetween('approved_at', [$start, $end])
-            ->with('sale')
+        $employees = User::withTrashed()
+            ->whereKey($this->activeEmployeeIds($start, $end)->filter()->unique()->values())
             ->get();
 
-        $employeeIds = $employeeIds->merge($approvedReturns->pluck('sale.user_id'))
-            ->merge($approvedReturns->pluck('approved_by'))
-            ->merge(CustomerPayment::query()->whereBetween('happened_at', [$start, $end])->pluck('user_id'))
-            ->merge(SupplierPayment::query()->whereBetween('happened_at', [$start, $end])->pluck('user_id'))
-            ->filter()->unique()->values();
-
-        foreach ($employeeIds as $employeeId) {
-            $employee = User::withTrashed()->find($employeeId);
-
-            if (! $employee) {
-                continue;
-            }
-
+        foreach ($employees as $employee) {
             $this->storeVersion(
                 $cutDate,
                 DailyCut::SCOPE_EMPLOYEE,
@@ -539,6 +535,45 @@ class DailyCutService
             ->get();
     }
 
+    private function reportedSales(Carbon $start, Carbon $end): Builder
+    {
+        return Sale::query()
+            ->whereBetween('paid_at', [$start, $end])
+            ->where(function (Builder $query): void {
+                // La cancelación mixta conserva el cobro original; la devolución lo revierte en su propia fecha.
+                $query->where('status', Sale::STATUS_PAID)
+                    ->orWhere(fn (Builder $query) => $query->where('status', Sale::STATUS_CANCELLED)
+                        ->whereNotNull('payment_breakdown'));
+            });
+    }
+
+    private function approvedReturns(Carbon $start, Carbon $end): Builder
+    {
+        return SaleReturn::query()
+            ->where('status', SaleReturn::STATUS_APPROVED)
+            ->whereBetween('approved_at', [$start, $end]);
+    }
+
+    /**
+     * @return Collection<int, int|null>
+     */
+    private function activeEmployeeIds(Carbon $start, Carbon $end): Collection
+    {
+        $approvedReturns = $this->approvedReturns($start, $end)
+            ->with(['sale' => fn ($query) => $query->select('id')->selectRaw(self::SALE_CUT_EMPLOYEE.' as cut_employee_id')])
+            ->get(['sale_id', 'approved_by']);
+
+        return $this->reportedSales($start, $end)
+            ->selectRaw(self::SALE_CUT_EMPLOYEE.' as cut_employee_id')
+            ->distinct()
+            ->pluck('cut_employee_id')
+            ->merge($approvedReturns->pluck('sale.cut_employee_id'))
+            ->merge($approvedReturns->pluck('approved_by'))
+            ->merge(CashMovement::query()->whereBetween('happened_at', [$start, $end])->distinct()->pluck('user_id'))
+            ->merge(CustomerPayment::query()->whereBetween('happened_at', [$start, $end])->pluck('user_id'))
+            ->merge(SupplierPayment::query()->whereBetween('happened_at', [$start, $end])->pluck('user_id'));
+    }
+
     private function sumMovement(Collection $movements, string $type, string $category): float
     {
         return round((float) $movements
@@ -564,18 +599,12 @@ class DailyCutService
      */
     private function navidadFromCashMovements(Collection $movements): float
     {
-        return round((float) $movements->where('type', 'in')->where('category', 'sale')
-            ->sum(function (CashMovement $movement): float {
-                if (! $movement->sale) {
-                    return 0.0;
-                }
+        return round((float) $movements->sum(function (CashMovement $movement): float {
+            // Solo se descuenta lo que aún quede dentro del movimiento legado.
+            $nonNavidad = round((float) $movement->sale->total - $this->navidadAmount($movement->sale), 2);
 
-                // Los movimientos nuevos ya excluyen Navidad en el origen;
-                // solo se descuenta lo que aún quede dentro del movimiento.
-                $nonNavidad = round((float) $movement->sale->total - $this->navidadAmount($movement->sale), 2);
-
-                return max(0.0, round((float) $movement->amount - $nonNavidad, 2));
-            }), 2);
+            return max(0.0, round((float) $movement->amount - $nonNavidad, 2));
+        }), 2);
     }
 
     /**
@@ -667,25 +696,7 @@ class DailyCutService
             ->whereHas('roles', fn ($q) => $q->whereIn('name', ['empleado', 'admin']))
             ->pluck('id');
 
-        $employeeIds = Sale::query()
-            ->paid()
-            ->whereBetween('paid_at', [$start, $end])
-            ->distinct()
-            ->pluck('user_id')
-            ->merge(
-                CashMovement::query()
-                    ->whereBetween('happened_at', [$start, $end])
-                    ->distinct()
-                    ->pluck('user_id')
-            )
-            ->merge(
-                SaleReturn::query()
-                    ->where('status', SaleReturn::STATUS_APPROVED)
-                    ->whereBetween('approved_at', [$start, $end])
-                    ->with('sale')
-                    ->get()
-                    ->pluck('sale.user_id')
-            )
+        $employeeIds = $this->activeEmployeeIds($start, $end)
             ->merge(
                 DailyCut::query()
                     ->whereDate('cut_date', $cutDate)
@@ -694,10 +705,6 @@ class DailyCutService
                     ->pluck('user_id')
             )
             ->merge($allRoles)
-            ->merge(CustomerPayment::query()->whereBetween('happened_at', [$start, $end])->pluck('user_id'))
-            ->merge(SupplierPayment::query()->whereBetween('happened_at', [$start, $end])->pluck('user_id'))
-            ->merge(SaleReturn::query()->where('status', SaleReturn::STATUS_APPROVED)
-                ->whereBetween('approved_at', [$start, $end])->pluck('approved_by'))
             ->filter()
             ->unique()
             ->values();
@@ -729,6 +736,10 @@ class DailyCutService
                 'tickets' => (int) ($totals['sales']['count'] ?? 0),
                 'sales' => $totalSales,
                 'cash' => $cashSales,
+                'sales_cash' => $totals['sales']['total_cash'],
+                'sales_card' => $totals['sales']['total_card'],
+                'sales_transfer' => $totals['sales']['total_transfer'],
+                'credit_granted' => $totals['sales']['total_credit'],
                 'other_payments' => $otherPayments,
                 'refunds' => (float) ($totals['cash_box_panel']['refunds'] ?? 0),
                 'cash_in' => (float) ($totals['computer_panel']['cash_in_total'] ?? 0),
@@ -757,6 +768,10 @@ class DailyCutService
                 'tickets' => (int) ($globalSales['count'] ?? ($globalTotals['tickets'] ?? 0)),
                 'sales' => $globalSalesTotal,
                 'cash' => $globalCashSales,
+                'sales_cash' => $globalSales['total_cash'],
+                'sales_card' => $globalSales['total_card'],
+                'sales_transfer' => $globalSales['total_transfer'],
+                'credit_granted' => $globalSales['total_credit'],
                 'other_payments' => $globalOtherPayments,
                 'refunds' => (float) ($global['cash_box_panel']['refunds'] ?? 0),
                 'net_sales' => (float) ($globalTotals['net_sales'] ?? 0),

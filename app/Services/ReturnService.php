@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\CashMovement;
+use App\Models\CustomerCredit;
 use App\Models\DailyCut;
 use App\Models\Product;
 use App\Models\Sale;
@@ -11,8 +12,14 @@ use App\Models\SaleReturn;
 use App\Models\StockMovement;
 use App\Models\User;
 use App\Support\Quantity;
+use Brick\Math\BigDecimal;
+use Brick\Math\BigInteger;
+use Brick\Math\RoundingMode;
+use Closure;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
 class ReturnService
@@ -24,147 +31,191 @@ class ReturnService
      */
     public function request(User $user, array $data): SaleReturn
     {
-        $sale = Sale::query()->with('items')->findOrFail($data['sale_id']);
+        $date = today()->toDateString();
 
+        return $this->cuts->withDayLock($date, function () use ($user, $data, $date): SaleReturn {
+            if (DailyCut::isDayClosed($date)) {
+                throw ValidationException::withMessages(['sale_return' => 'Este día ya está cerrado. No se pueden registrar devoluciones.']);
+            }
+
+            $sale = $this->lockSale($data['sale_id']);
+            abort_unless($sale->user_id === $user->id || $user->can('pos.sales.day.any'), 403);
+
+            return $this->createRequest($user, $sale, $data['items'] ?? [], $data['reason'])->load('items.saleItem');
+        });
+    }
+
+    private function lockSale(int $id): Sale
+    {
+        $sale = Sale::query()->lockForUpdate()->findOrFail($id);
         if (! $sale->isPaid()) {
             throw ValidationException::withMessages(['sale_id' => 'Solo se pueden devolver ventas pagadas.']);
         }
 
-        $items = $this->normalizeItems($data['items'] ?? []);
+        return $sale;
+    }
+
+    /**
+     * @param  array<int, array{sale_item_id: int, quantity: int|float|string}>  $items
+     */
+    private function createRequest(User $user, Sale $sale, array $items, string $reason): SaleReturn
+    {
+        $items = $this->normalizeItems($items);
 
         if ($items === []) {
             throw ValidationException::withMessages(['items' => 'Selecciona al menos un producto a devolver.']);
         }
 
-        return DB::transaction(function () use ($user, $sale, $data, $items): SaleReturn {
-            $saleItems = $sale->items->keyBy('id');
-            $total = 0.0;
-            $prepared = [];
+        $saleItems = $sale->items()->whereKey(array_column($items, 'sale_item_id'))->orderBy('id')
+            ->lockForUpdate()->get()->keyBy('id');
+        $total = 0;
+        $prepared = [];
 
-            foreach ($items as $item) {
-                $saleItem = $saleItems->get($item['sale_item_id']);
+        foreach ($items as $item) {
+            $saleItem = $saleItems->get($item['sale_item_id']);
 
-                if (! $saleItem) {
-                    throw ValidationException::withMessages(['items' => 'Uno de los productos no pertenece a esta venta.']);
-                }
-
-                $this->validateReturnQuantity($saleItem, $item['quantity']);
-
-                if ($item['quantity'] > $saleItem->availableReturnQuantity()) {
-                    throw ValidationException::withMessages([
-                        'items' => "No puedes devolver más de {$saleItem->availableReturnQuantity()} de «{$saleItem->product_name}».",
-                    ]);
-                }
-
-                $lineTotal = $this->refundAmount($saleItem, $item['quantity']);
-                $total += $lineTotal;
-
-                $prepared[] = [
-                    'sale_item_id' => $saleItem->id,
-                    'quantity' => $item['quantity'],
-                    'unit_price' => (float) $saleItem->unit_price,
-                    'line_total' => $lineTotal,
-                    'restock' => true,
-                ];
+            if (! $saleItem) {
+                throw ValidationException::withMessages(['items' => 'Uno de los productos no pertenece a esta venta.']);
             }
 
-            $return = SaleReturn::create([
-                'sale_id' => $sale->id,
-                'requested_by' => $user->id,
-                'status' => SaleReturn::STATUS_PENDING,
-                'reason' => trim((string) $data['reason']),
-                'total' => round($total, 2),
-            ]);
+            $this->validateReturnQuantity($saleItem, $item['quantity']);
 
-            foreach ($prepared as $item) {
-                $return->items()->create($item);
+            if ($item['quantity'] > $saleItem->availableReturnQuantity()) {
+                throw ValidationException::withMessages([
+                    'items' => "No puedes devolver más de {$saleItem->availableReturnQuantity()} de «{$saleItem->product_name}».",
+                ]);
             }
 
-            return $return->load('items.saleItem');
+            $lineTotal = $this->refundCents($saleItem, $item['quantity'], $sale->payment_breakdown !== null);
+            $total += $lineTotal;
+
+            $prepared[] = [
+                'sale_item_id' => $saleItem->id,
+                'quantity' => $item['quantity'],
+                'unit_price' => $saleItem->unit_price,
+                'line_total' => CustomerCreditService::decimal($lineTotal),
+                'restock' => true,
+            ];
+        }
+
+        $return = SaleReturn::create([
+            'sale_id' => $sale->id,
+            'requested_by' => $user->id,
+            'status' => SaleReturn::STATUS_PENDING,
+            'reason' => trim($reason),
+            'total' => CustomerCreditService::decimal($total),
+        ]);
+        $return->items()->createMany($prepared);
+
+        return $return;
+    }
+
+    public function approve(SaleReturn $return, User $user, mixed $refund = null): SaleReturn
+    {
+        return $this->withApprovalDay(function (Carbon $approvedAt) use ($return, $user, $refund): SaleReturn {
+            $sale = $this->lockSale($return->sale_id);
+            $return = SaleReturn::query()->lockForUpdate()->findOrFail($return->id);
+
+            return $this->approveLocked($return, $sale, $user, $approvedAt, $refund);
         });
     }
 
-    public function approve(SaleReturn $return, User $user): SaleReturn
+    private function approveLocked(SaleReturn $return, Sale $sale, User $user, Carbon $approvedAt, mixed $refund): SaleReturn
     {
-        $approvedAt = now();
-        $date = $approvedAt->toDateString();
+        if (! $return->isPending()) {
+            throw ValidationException::withMessages(['return' => 'Esta devolución ya fue procesada.']);
+        }
 
-        return $this->cuts->withDayLock($date, function () use ($return, $user, $date, $approvedAt): SaleReturn {
-            if (DailyCut::isDayClosed($date)) {
-                throw ValidationException::withMessages(['return' => 'Este día ya está cerrado. No se pueden aprobar devoluciones.']);
+        $isMixed = $sale->payment_breakdown !== null;
+        if ($isMixed && DailyCut::latestVersion($approvedAt->toDateString(), $user)?->isClosed()) {
+            throw ValidationException::withMessages(['day' => 'Tu corte del día está cerrado. Reábrelo antes de registrar devoluciones.']);
+        }
+        $return->setRelation('sale', $sale);
+        $returnItems = $return->items()->lockForUpdate()->get();
+        $saleItems = $sale->items()->whereKey($returnItems->pluck('sale_item_id'))
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $lineTotals = [];
+
+        foreach ($returnItems as $returnItem) {
+            $saleItem = $saleItems->get($returnItem->sale_item_id);
+
+            if (! $saleItem) {
+                throw ValidationException::withMessages(['items' => 'Uno de los renglones vendidos ya no existe.']);
             }
 
-            $return = SaleReturn::query()
-                ->whereKey($return->getKey())
-                ->lockForUpdate()
-                ->with('items.saleItem.product', 'sale')
-                ->firstOrFail();
+            $this->validateReturnQuantity($saleItem, $returnItem->quantity);
 
-            if (! $return->isPending()) {
-                throw ValidationException::withMessages(['return' => 'Esta devolución ya fue procesada.']);
+            if ($returnItem->quantity > $saleItem->availableReturnQuantity()) {
+                throw ValidationException::withMessages([
+                    'items' => "La devolución de «{$saleItem->product_name}» excede lo vendido.",
+                ]);
             }
 
-            $refundTotal = 0.0;
-            $saleItems = SaleItem::query()->whereIn('id', $return->items->pluck('sale_item_id'))
-                ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-            $productIds = [];
-            foreach ($saleItems as $saleItem) {
-                if ($saleItem->inventory_snapshot === null) {
-                    $productIds[] = $saleItem->product_id;
-                } else {
-                    foreach ($saleItem->inventory_snapshot['effects'] ?? [] as $effect) {
-                        $productIds[] = $effect['product_id'];
-                    }
+            $lineTotals[$returnItem->id] = $this->refundCents($saleItem, $returnItem->quantity, $isMixed);
+        }
+
+        $refundTotal = array_sum($lineTotals);
+        $breakdown = $isMixed ? $this->applyMixedRefund($sale, $refundTotal, $refund) : null;
+        $ordinaryCash = $breakdown === null ? $refundTotal : $breakdown['cash'] - $breakdown['christmas_cash'];
+
+        $productIds = [];
+        foreach ($saleItems as $saleItem) {
+            if ($saleItem->inventory_snapshot === null) {
+                $productIds[] = $saleItem->product_id;
+            } else {
+                foreach ($saleItem->inventory_snapshot['effects'] ?? [] as $effect) {
+                    $productIds[] = $effect['product_id'];
                 }
             }
-            $products = Product::query()->whereIn('id', array_filter($productIds))
-                ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        }
+        $products = Product::query()->whereIn('id', array_filter($productIds))
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
 
-            foreach ($return->items as $returnItem) {
-                $saleItem = $saleItems->get($returnItem->sale_item_id);
+        foreach ($returnItems as $returnItem) {
+            $saleItem = $saleItems->get($returnItem->sale_item_id);
+            $returnItem->update(['line_total' => CustomerCreditService::decimal($lineTotals[$returnItem->id])]);
+            $saleItem->update(['returned_quantity' => Quantity::number(
+                Quantity::milli($saleItem->returned_quantity) + Quantity::milli($returnItem->quantity),
+            )]);
 
-                if (! $saleItem) {
-                    throw ValidationException::withMessages(['items' => 'Uno de los renglones vendidos ya no existe.']);
-                }
-
-                $this->validateReturnQuantity($saleItem, $returnItem->quantity);
-
-                if ($returnItem->quantity > $saleItem->availableReturnQuantity()) {
-                    throw ValidationException::withMessages([
-                        'items' => "La devolución de «{$saleItem->product_name}» excede lo vendido.",
-                    ]);
-                }
-
-                $lineTotal = $this->refundAmount($saleItem, $returnItem->quantity);
-                $returnItem->update(['line_total' => $lineTotal]);
-                $saleItem->update(['returned_quantity' => Quantity::number(
-                    Quantity::milli($saleItem->returned_quantity) + Quantity::milli($returnItem->quantity),
-                )]);
-                $refundTotal += (float) $returnItem->line_total;
-
-                if ($returnItem->restock) {
-                    $this->restoreStock($saleItem, $returnItem->quantity, $products, $return, $user);
-                }
+            if ($returnItem->restock) {
+                $this->restoreStock($saleItem, $returnItem->quantity, $products, $return, $user);
             }
+        }
 
+        if (! $isMixed || $ordinaryCash > 0) {
             CashMovement::create([
                 'user_id' => $user->id,
                 'sale_id' => $return->sale_id,
                 'type' => CashMovement::TYPE_OUT,
                 'category' => 'refund',
-                'amount' => round($refundTotal, 2),
+                'amount' => CustomerCreditService::decimal($ordinaryCash),
                 'concept' => "Devolución venta {$return->sale->folio}",
                 'happened_at' => $approvedAt,
             ]);
+        }
 
-            $return->update([
-                'status' => SaleReturn::STATUS_APPROVED,
-                'approved_by' => $user->id,
-                'approved_at' => $approvedAt,
-                'total' => round($refundTotal, 2),
-            ]);
+        $return->update([
+            'status' => SaleReturn::STATUS_APPROVED,
+            'approved_by' => $user->id,
+            'approved_at' => $approvedAt,
+            'total' => CustomerCreditService::decimal($refundTotal),
+            'refund_breakdown' => $breakdown,
+        ]);
 
-            return $return->fresh(['items.saleItem']);
+        return $return->fresh(['items.saleItem']);
+    }
+
+    private function withApprovalDay(Closure $callback): SaleReturn
+    {
+        $approvedAt = now();
+
+        return $this->cuts->withDayLock($approvedAt->toDateString(), function () use ($approvedAt, $callback): SaleReturn {
+            if (DailyCut::isDayClosed($approvedAt->toDateString())) {
+                throw ValidationException::withMessages(['return' => 'Este día ya está cerrado. No se pueden aprobar devoluciones.']);
+            }
+
+            return $callback($approvedAt);
         });
     }
 
@@ -187,51 +238,131 @@ class ReturnService
         });
     }
 
+    public function returnSingleItemNow(User $user, Sale $sale, SaleItem $saleItem, int|float|string|null $quantity, mixed $refund = null): SaleReturn
+    {
+        return $this->withApprovalDay(function (Carbon $approvedAt) use ($user, $sale, $saleItem, $quantity, $refund): SaleReturn {
+            $sale = $this->lockSale($sale->id);
+            $saleItem = $sale->items()->lockForUpdate()->findOrFail($saleItem->id);
+            $return = $this->createRequest($user, $sale, [
+                ['sale_item_id' => $saleItem->id, 'quantity' => $quantity ?? $saleItem->availableReturnQuantity()],
+            ], 'Devolución de artículo desde el POS');
+
+            return $this->approveLocked($return, $sale, $user, $approvedAt, $refund);
+        });
+    }
+
+    public function cancelPaidSaleNow(User $user, Sale $sale, mixed $refund = null): SaleReturn
+    {
+        return $this->withApprovalDay(function (Carbon $approvedAt) use ($user, $sale, $refund): SaleReturn {
+            $sale = $this->lockSale($sale->id);
+            $items = $sale->items()->orderBy('id')->lockForUpdate()->get()
+                ->filter(fn (SaleItem $item): bool => $item->availableReturnQuantity() > 0)
+                ->map(fn (SaleItem $item): array => [
+                    'sale_item_id' => $item->id,
+                    'quantity' => $item->availableReturnQuantity(),
+                ])->all();
+
+            if ($items === []) {
+                throw ValidationException::withMessages(['sale' => 'Esta venta no tiene artículos por devolver.']);
+            }
+
+            $return = $this->createRequest($user, $sale, $items, 'Cancelación de venta desde el POS');
+            $return = $this->approveLocked($return, $sale, $user, $approvedAt, $refund);
+
+            $sale->update([
+                'status' => Sale::STATUS_CANCELLED,
+                'notes' => trim(($sale->notes ? $sale->notes.' | ' : '')."Cancelada por {$user->name}"),
+            ]);
+
+            return $return;
+        });
+    }
+
     /**
-     * Devuelve artículos de una venta pagada al instante, reutilizando el flujo
-     * de solicitud + autorización para no duplicar stock, caja ni auditoría.
-     *
-     * @param  array<int, array{sale_item_id: int, quantity: int|float}>  $items
+     * @return array{cash: int, card: int, transfer: int, credit: int, christmas_cash: int}|null
      */
-    public function returnPaidItemsNow(User $user, Sale $sale, array $items, string $reason): SaleReturn
+    public function refundAvailability(Sale $sale): ?array
     {
-        $return = $this->request($user, [
-            'sale_id' => $sale->id,
-            'reason' => $reason,
-            'items' => $items,
-        ]);
-
-        return $this->approve($return, $user);
-    }
-
-    public function returnSingleItemNow(User $user, Sale $sale, SaleItem $saleItem, int|float $quantity): SaleReturn
-    {
-        return $this->returnPaidItemsNow($user, $sale, [
-            ['sale_item_id' => $saleItem->id, 'quantity' => $quantity],
-        ], 'Devolución de artículo desde el POS');
-    }
-
-    public function cancelPaidSaleNow(User $user, Sale $sale): SaleReturn
-    {
-        $items = $sale->items
-            ->filter(fn (SaleItem $item): bool => $item->availableReturnQuantity() > 0)
-            ->map(fn (SaleItem $item): array => [
-                'sale_item_id' => $item->id,
-                'quantity' => $item->availableReturnQuantity(),
-            ])->all();
-
-        if ($items === []) {
-            throw ValidationException::withMessages(['sale' => 'Esta venta no tiene artículos por devolver.']);
+        if ($sale->payment_breakdown === null || ! $sale->isPaid()) {
+            return null;
         }
 
-        $return = $this->returnPaidItemsNow($user, $sale, $items, 'Cancelación de venta desde el POS');
+        $available = [
+            'cash' => $sale->payment_breakdown['cash'],
+            'card' => $sale->payment_breakdown['card'],
+            'transfer' => $sale->payment_breakdown['transfer'],
+            'credit' => $sale->customerCredit?->balance_cents ?? 0,
+            'christmas_cash' => $sale->payment_breakdown['christmas_cash'],
+        ];
 
-        $sale->update([
-            'status' => Sale::STATUS_CANCELLED,
-            'notes' => trim(($sale->notes ? $sale->notes.' | ' : '')."Cancelada por {$user->name}"),
-        ]);
+        foreach ($sale->customerCredit?->payments ?? [] as $payment) {
+            if (in_array($payment->method, CustomerCredit::METHODS, true)) {
+                $available[$payment->method] += (int) str_replace('.', '', $payment->amount);
+            }
+        }
 
-        return $return->fresh();
+        foreach ($sale->returns->where('status', SaleReturn::STATUS_APPROVED) as $previous) {
+            foreach (['cash', 'card', 'transfer', 'christmas_cash'] as $method) {
+                $available[$method] -= $previous->refund_breakdown[$method] ?? 0;
+            }
+        }
+
+        return $available;
+    }
+
+    /**
+     * @return array{cash: int, card: int, transfer: int, credit: int, christmas_cash: int}
+     */
+    private function applyMixedRefund(Sale $sale, int $total, mixed $refund): array
+    {
+        $validated = Validator::make(['refund' => $refund], [
+            'refund' => ['nullable', 'array:cash,card,transfer'],
+            'refund.*' => ['nullable', 'regex:/\A[0-9]{1,10}(?:\.[0-9]{1,2})?\z/'],
+        ], [
+            'refund.array' => 'Indica solo efectivo, tarjeta y transferencia para el reintegro.',
+            'refund.*.regex' => 'Los importes deben tener hasta dos decimales y no pueden ser negativos.',
+        ])->validate()['refund'] ?? [];
+
+        $credit = $sale->customerCredit()->lockForUpdate()->first();
+        $credit?->load(['payments' => fn ($payments) => $payments->lockForUpdate()]);
+        $sale->setRelation('customerCredit', $credit);
+        $sale->load(['returns' => fn ($returns) => $returns->where('status', SaleReturn::STATUS_APPROVED)->lockForUpdate()]);
+
+        if ($sale->payment_breakdown['credit'] > 0 && $credit === null) {
+            throw ValidationException::withMessages(['refund' => 'No se encontró la cuenta de crédito de esta venta.']);
+        }
+
+        $available = $this->refundAvailability($sale);
+        $breakdown = array_fill_keys(CustomerCredit::METHODS, 0);
+        foreach (CustomerCredit::METHODS as $method) {
+            $cents = BigDecimal::of((string) ($validated[$method] ?? 0))->withPointMovedRight(2)->toInt();
+            if ($cents > $available[$method]) {
+                throw ValidationException::withMessages(["refund.{$method}" => 'El importe supera lo que se recibió por ese medio y aún queda disponible.']);
+            }
+            $breakdown[$method] = $cents;
+        }
+
+        $breakdown['credit'] = min($available['credit'], $total);
+        $remaining = $total - $breakdown['credit'];
+        if (array_sum($breakdown) !== $total) {
+            throw ValidationException::withMessages([
+                'refund' => 'Después de ajustar el adeudo, indica un reintegro exacto de $'.CustomerCreditService::decimal($remaining).'.',
+            ]);
+        }
+
+        $breakdown['christmas_cash'] = $available['cash'] > 0
+            ? $this->prorateCents($available['christmas_cash'], $breakdown['cash'], $available['cash'])
+            : 0;
+
+        if ($breakdown['credit'] > 0) {
+            $balance = $credit->balance_cents - $breakdown['credit'];
+            $credit->update([
+                'balance_cents' => $balance,
+                'status' => $balance === 0 ? CustomerCredit::STATUS_SETTLED : CustomerCredit::STATUS_PENDING,
+            ]);
+        }
+
+        return $breakdown;
     }
 
     /**
@@ -275,25 +406,36 @@ class ReturnService
         }
     }
 
-    private function refundAmount(SaleItem $saleItem, int|float $quantity): float
+    public function refundCents(SaleItem $saleItem, int|float $quantity, bool $isMixed): int
     {
-        $lineCents = (int) round((float) $saleItem->line_total * 100);
+        $lineCents = (int) str_replace('.', '', $saleItem->line_total);
         $previousMilli = Quantity::milli($saleItem->returned_quantity);
-        $returnedMilli = $previousMilli + Quantity::milli($quantity);
+        $milli = Quantity::milli($quantity);
+        $returnedMilli = $previousMilli + $milli;
         $soldMilli = Quantity::milli($saleItem->quantity);
 
-        if ($saleItem->inventory_snapshot === null) {
-            $refunded = min($lineCents, (int) round((float) $saleItem->unit_price * $saleItem->returned_quantity * 100));
-
-            return min(max(0, $lineCents - $refunded), (int) round((float) $saleItem->unit_price * $quantity * 100)) / 100;
+        if ($soldMilli === 0 || $milli === 0) {
+            return 0;
         }
 
-        $refunded = (int) round($lineCents * ($previousMilli / $soldMilli), 0, PHP_ROUND_HALF_UP);
+        if (! $isMixed && $saleItem->inventory_snapshot === null) {
+            $unitCents = (int) str_replace('.', '', $saleItem->unit_price);
+            $refunded = min($lineCents, $this->prorateCents($unitCents, $previousMilli, 1000));
+
+            return min(max(0, $lineCents - $refunded), $this->prorateCents($unitCents, $milli, 1000));
+        }
+
+        $refunded = $this->prorateCents($lineCents, $previousMilli, $soldMilli);
         $cumulativeCents = $returnedMilli === $soldMilli
             ? $lineCents
-            : (int) round($lineCents * ($returnedMilli / $soldMilli), 0, PHP_ROUND_HALF_UP);
+            : $this->prorateCents($lineCents, $returnedMilli, $soldMilli);
 
-        return max(0, min($lineCents - $refunded, $cumulativeCents - $refunded)) / 100;
+        return max(0, min($lineCents - $refunded, $cumulativeCents - $refunded));
+    }
+
+    private function prorateCents(int $cents, int $part, int $whole): int
+    {
+        return BigInteger::of($cents)->multipliedBy($part)->dividedBy($whole, RoundingMode::HalfUp)->toInt();
     }
 
     /**

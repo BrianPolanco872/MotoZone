@@ -4,16 +4,10 @@ namespace App\Http\Requests\Pos;
 
 use App\Support\Quantity;
 use Closure;
-use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
-class StoreSaleRequest extends FormRequest
+class StoreSaleRequest extends MixedPaymentRequest
 {
-    public function authorize(): bool
-    {
-        return $this->user()?->can('pos.sell') ?? false;
-    }
-
     protected function prepareForValidation(): void
     {
         if (! is_array($this->input('items', []))) {
@@ -65,6 +59,7 @@ class StoreSaleRequest extends FormRequest
             'payment_method' => ['nullable', 'string', 'in:cash,card,transfer,mixed'],
             'idempotency_key' => ['required', 'string', 'max:80'],
             'notes' => ['nullable', 'string', 'max:500'],
+            ...$this->mixedPaymentRules($this->input('status') === 'paid'),
         ];
     }
 

@@ -54,6 +54,9 @@
             <div class="border-b border-mz-border px-5 py-4 bg-mz-bg-surface-2/30">
                 <h2 class="text-sm font-bold text-white">Productos de la venta a devolver</h2>
                 <p class="text-xs text-mz-text-muted mt-0.5">Ingresa la cantidad que el cliente regresa. Granel permite hasta 3 decimales; piezas y paquetes, solo enteros. No se puede superar la cantidad disponible para devolución.</p>
+                @if ($sale->payment_breakdown !== null)
+                    <p class="mt-1 text-xs text-mz-text-muted">Al autorizar, la devolución se aplicará primero al adeudo pendiente de esta venta. Si queda un importe por reintegrar, se indicará cuánto se devuelve por cada medio.</p>
+                @endif
             </div>
 
             <div class="overflow-x-auto pos-scrollbar">

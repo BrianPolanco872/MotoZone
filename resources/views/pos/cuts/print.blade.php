@@ -137,7 +137,13 @@
             <tbody>
                 <tr><td>Ventas totales</td><td class="num">{{ $money($grandTotals['sales'] ?? 0) }}</td></tr>
                 <tr><td>Ventas en efectivo</td><td class="num">{{ $money($salesSection['total_cash'] ?? 0) }}</td></tr>
-                <tr><td>Otros medios de pago</td><td class="num">{{ $money($salesSection['total_non_cash'] ?? 0) }}</td></tr>
+                @if (isset($salesSection['total_card']))
+                    <tr><td>Tarjeta</td><td class="num">{{ $money($salesSection['total_card']) }}</td></tr>
+                    <tr><td>Transferencia</td><td class="num">{{ $money($salesSection['total_transfer']) }}</td></tr>
+                    <tr><td>Crédito otorgado</td><td class="num">{{ $money($salesSection['total_credit']) }}</td></tr>
+                @else
+                    <tr><td>Otros medios de pago</td><td class="num">{{ $money($salesSection['total_non_cash'] ?? 0) }}</td></tr>
+                @endif
                 @if (($salesSection['total_mixed'] ?? 0) > 0)
                     <tr><td>Pagos mixtos sin desglose</td><td class="num">{{ $money($salesSection['total_mixed']) }}</td></tr>
                 @endif

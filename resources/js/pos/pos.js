@@ -40,6 +40,23 @@ if (configElement) {
     const paymentError = document.getElementById('payment-error');
     const paymentConfirm = document.getElementById('payment-confirm');
     const paymentMethod = document.getElementById('payment-method');
+    const paymentMixed = document.getElementById('payment-mixed');
+    const paymentRemaining = document.getElementById('payment-remaining');
+    const mixedAmountInputs = Object.fromEntries(['cash', 'card', 'transfer', 'credit'].map((method) => [
+        method, document.getElementById(`payment-mixed-${method}`),
+    ]));
+    const paymentCreditFields = document.getElementById('payment-credit-fields');
+    const paymentCreditSearchPanel = document.getElementById('payment-credit-search-panel');
+    const paymentCreditSearchForm = document.getElementById('payment-credit-search-form');
+    const paymentCreditQuery = document.getElementById('payment-credit-query');
+    const paymentCreditSearchStatus = document.getElementById('payment-credit-search-status');
+    const paymentCreditMatches = document.getElementById('payment-credit-matches');
+    const paymentCreditCustomer = document.getElementById('payment-credit-customer');
+    const paymentCreditNew = document.getElementById('payment-credit-new');
+    const paymentCreditNewFields = document.getElementById('payment-credit-new-fields');
+    const paymentCreditName = document.getElementById('payment-credit-name');
+    const paymentCreditPhone = document.getElementById('payment-credit-phone');
+    let creditSearchVersion = 0;
     const cashDialog = document.getElementById('cash-dialog');
     const cashType = document.getElementById('cash-type');
     const cashTitle = document.getElementById('cash-title');
@@ -60,10 +77,19 @@ if (configElement) {
     const daySalesReturn = document.getElementById('day-sales-return');
     const daySalesCancel = document.getElementById('day-sales-cancel');
     const daySalesPrint = document.getElementById('day-sales-print');
+    const dayRefundDialog = document.getElementById('day-refund-dialog');
+    const dayRefundForm = document.getElementById('day-refund-form');
+    const dayRefundSummary = document.getElementById('day-refund-summary');
+    const dayRefundError = document.getElementById('day-refund-error');
+    const dayRefundConfirm = document.getElementById('day-refund-confirm');
+    const dayRefundBack = document.getElementById('day-refund-back');
+    const dayRefundResult = document.getElementById('day-sales-refund-result');
+    const refundMethods = ['cash', 'card', 'transfer'];
     let daySales = [];
     let selectedDaySaleId = null;
     let selectedDayItemId = null;
     let daySalesTimer = null;
+    let dayRefund = null;
 
     // Producto común (artículo libre)
     const customProductDialog = document.getElementById('custom-product-dialog');
@@ -303,82 +329,156 @@ if (configElement) {
     };
 
     const selectDaySale = (saleId) => {
+        if (dayRefundResult) dayRefundResult.hidden = true;
         selectedDaySaleId = saleId;
         selectedDayItemId = null;
         renderDaySales();
         renderDaySaleDetail();
     };
 
-    const returnSelectedItem = async () => {
-        const sale = selectedDaySale();
-        if (!sale || !selectedDayItemId || !config.routes.returnItem) {
-            return;
+    const sendDayRefund = async ({ sale, item, url }, refund) => {
+        const body = refund ? { refund, ...(item ? { quantity: item.available_quantity } : {}) } : {};
+        const response = await fetch(url, {
+            method: item ? 'POST' : 'DELETE',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf },
+            body: item || refund ? JSON.stringify(body) : undefined,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const error = new Error(data.message || 'No se pudo registrar la devolución.');
+            error.status = response.status;
+            throw error;
         }
 
-        if (! window.confirm('¿Devolver este artículo al inventario y descontarlo de la venta?')) {
-            return;
-        }
+        return item ? data.return?.refund_breakdown : data.refund_breakdown;
+    };
 
-        const url = config.routes.returnItem
-            .replace('__SALE__', sale.id)
-            .replace('__ITEM__', selectedDayItemId);
+    const finishDayRefund = async ({ sale, item }, breakdown) => {
+        if (dayRefundResult && breakdown) {
+            const parts = [
+                ['Ajuste de adeudo', breakdown.credit],
+                ['Efectivo de gaveta', breakdown.cash - breakdown.christmas_cash],
+                ['Efectivo de Navidad', breakdown.christmas_cash],
+                ['Tarjeta', breakdown.card],
+                ['Transferencia', breakdown.transfer],
+            ].filter(([, cents]) => cents > 0);
+            dayRefundResult.textContent = parts.length
+                ? parts.map(([label, cents]) => `${label}: ${formatMoney(cents / 100)}`).join(' · ')
+                : 'Devolución registrada sin reintegro ni ajuste de adeudo.';
+            dayRefundResult.hidden = false;
+        }
 
         try {
-            const response = await fetch(url, {
-                method: 'POST',
-                headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf },
-                body: JSON.stringify({}),
-            });
-
-            if (! response.ok) {
-                const data = await response.json().catch(() => ({}));
-                throw new Error(data.message || 'No se pudo devolver el artículo.');
-            }
-
             await loadDaySales();
-            selectedDaySaleId = sale.id;
-            const updated = selectedDaySale();
-            const stillAvailable = updated?.items.some((item) => item.id === selectedDayItemId && Number(item.available_quantity) > 0);
-            if (! stillAvailable) {
-                selectedDayItemId = null;
+            const updated = daySales.find((entry) => entry.id === sale.id);
+            if (updated) {
+                selectedDaySaleId = sale.id;
+                selectedDayItemId = updated.items.some((entry) => entry.id === item?.id && Number(entry.available_quantity) > 0)
+                    ? item.id : null;
+                renderDaySales();
+                renderDaySaleDetail();
             }
-            renderDaySales();
-            renderDaySaleDetail();
+        } catch (error) {
+            showError(`La devolución se registró. ${error.message}`);
+        }
+    };
+
+    const renderDayRefund = (operation) => {
+        const { sale, item } = operation;
+        const available = sale.refund_availability;
+        const total = item?.refundable_cents ?? sale.items.reduce((sum, line) => sum + line.refundable_cents, 0);
+        const debt = Math.min(available.credit, total);
+        dayRefund = { ...operation, due: total - debt };
+        dayRefundSummary.textContent = `Ajuste de adeudo: ${formatMoney(debt / 100)} · Reintegro: ${formatMoney(dayRefund.due / 100)}`;
+        document.getElementById('day-refund-title').textContent = `${item ? 'Devolver artículo' : 'Cancelar venta'} ${sale.code}`;
+        refundMethods.forEach((method) => {
+            const maximum = Math.min(available[method], dayRefund.due);
+            dayRefundForm.elements.namedItem(`refund[${method}]`).max = (maximum / 100).toFixed(2);
+            dayRefundForm.querySelector(`[data-refund-limit="${method}"]`).textContent = `Disponible: ${formatMoney(maximum / 100)}`;
+        });
+    };
+
+    const startDayRefund = async (operation, confirmation) => {
+        if (operation.sale.refund_availability) {
+            dayRefundForm.reset();
+            dayRefundError.hidden = true;
+            renderDayRefund(operation);
+            dayRefundConfirm.disabled = false;
+            dayRefundDialog.showModal();
+            return;
+        }
+
+        if (!window.confirm(confirmation)) return;
+        try {
+            await sendDayRefund(operation);
+            await finishDayRefund(operation);
         } catch (error) {
             showError(error.message);
         }
     };
 
-    const cancelSelectedSale = async () => {
+    const returnSelectedItem = () => {
         const sale = selectedDaySale();
-        if (!sale || !config.routes.cancel) {
-            return;
-        }
+        const item = sale?.items.find((line) => line.id === selectedDayItemId);
+        if (!item || !config.routes.returnItem) return;
 
-        if (! window.confirm(`¿Cancelar la venta ${sale.code}? Se devolverán todos sus artículos al inventario.`)) {
-            return;
-        }
-
-        try {
-            const response = await fetch(config.routes.cancel.replace('__SALE__', sale.id), {
-                method: 'DELETE',
-                headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrf },
-            });
-
-            if (! response.ok) {
-                const data = await response.json().catch(() => ({}));
-                throw new Error(data.message || 'No se pudo cancelar la venta.');
-            }
-
-            await loadDaySales();
-            selectedDaySaleId = sale.id;
-            selectedDayItemId = null;
-            renderDaySales();
-            renderDaySaleDetail();
-        } catch (error) {
-            showError(error.message);
-        }
+        const url = config.routes.returnItem.replace('__SALE__', sale.id).replace('__ITEM__', item.id);
+        return startDayRefund({ sale, item, url }, '¿Devolver este artículo al inventario y descontarlo de la venta?');
     };
+
+    const cancelSelectedSale = () => {
+        const sale = selectedDaySale();
+        if (!sale || !config.routes.cancel) return;
+
+        const url = config.routes.cancel.replace('__SALE__', sale.id);
+        return startDayRefund({ sale, url }, `¿Cancelar la venta ${sale.code}? Se devolverán todos sus artículos al inventario.`);
+    };
+
+    dayRefundDialog?.addEventListener('cancel', (event) => {
+        if (dayRefundBack.disabled) event.preventDefault();
+    });
+
+    dayRefundForm?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!dayRefund || dayRefundConfirm.disabled) return;
+
+        const refund = Object.fromEntries(refundMethods.map((method) => [
+            method, dayRefundForm.elements.namedItem(`refund[${method}]`).value || '0',
+        ]));
+        const refundCents = Object.values(refund).reduce((sum, amount) => sum + Math.round(Number(amount) * 100), 0);
+        if (refundCents !== dayRefund.due) {
+            dayRefundError.textContent = `El desglose debe sumar ${formatMoney(dayRefund.due / 100)}.`;
+            dayRefundError.hidden = false;
+            return;
+        }
+
+        dayRefundError.hidden = true;
+        dayRefundConfirm.disabled = true;
+        dayRefundBack.disabled = true;
+        const operation = dayRefund;
+        try {
+            const breakdown = await sendDayRefund(operation, refund);
+            dayRefundDialog.close();
+            await finishDayRefund(operation, breakdown);
+        } catch (error) {
+            dayRefundError.textContent = error.message;
+            dayRefundError.hidden = false;
+            if (error.status === 422) {
+                await loadDaySales().then(() => {
+                    const sale = daySales.find((entry) => entry.id === operation.sale.id);
+                    const item = sale?.items.find((line) => line.id === operation.item?.id);
+                    if (sale?.refund_availability && (operation.item ? item?.available_quantity > 0 : sale.items.some((line) => line.available_quantity > 0))) {
+                        renderDayRefund({ ...operation, sale, item });
+                    } else {
+                        dayRefund = null;
+                    }
+                }).catch(() => {});
+            }
+        } finally {
+            dayRefundConfirm.disabled = dayRefund === null;
+            dayRefundBack.disabled = false;
+        }
+    });
 
     const lineTotal = (item) => Math.round(Math.round(item.unit_price * 100) * Math.round(item.quantity * 1000) / 1000) / 100;
     const formatQuantity = (value) => String(Number(Number(value).toFixed(3)));
@@ -1110,11 +1210,45 @@ if (configElement) {
         }
     };
 
+    const clearCreditSearch = () => {
+        creditSearchVersion += 1;
+        paymentCreditSearchStatus.textContent = '';
+        paymentCreditMatches.hidden = true;
+        paymentCreditCustomer.replaceChildren();
+        paymentCreditCustomer.value = '';
+    };
+
+    const updateCreditCustomerMode = () => {
+        paymentCreditSearchPanel.hidden = paymentCreditNew.checked;
+        paymentCreditNewFields.hidden = !paymentCreditNew.checked;
+    };
+
+    const resetCreditCustomer = () => {
+        clearCreditSearch();
+        paymentCreditQuery.value = '';
+        paymentCreditNew.checked = false;
+        paymentCreditName.value = '';
+        paymentCreditPhone.value = '';
+        updateCreditCustomerMode();
+    };
+
+    const resetMixedPayment = () => {
+        for (const input of Object.values(mixedAmountInputs)) {
+            input.value = '0.00';
+        }
+        paymentCreditFields.hidden = true;
+        resetCreditCustomer();
+    };
+
     const resetSale = () => {
         items = [];
         pendingSaleId = null;
         selectedCartIndex = null;
         idempotencyKey = uuid();
+        if (paymentMethod) {
+            paymentMethod.value = 'cash';
+        }
+        resetMixedPayment();
         cancelCustomDiscount();
         hideDiscountNotice();
         pendingBanner.classList.add('hidden');
@@ -1125,11 +1259,10 @@ if (configElement) {
         searchInput.focus();
     };
 
-    const buildPayload = (status, amountPaid) => ({
+    const buildPayload = (status, payment = { amount_paid: 0, payment_method: paymentMethod?.value || 'cash' }) => ({
         status,
-        amount_paid: status === 'paid' ? round(amountPaid) : 0,
+        ...payment,
         idempotency_key: idempotencyKey,
-        payment_method: paymentMethod?.value || 'cash',
         items: items.map((item) => ({
             product_id: item.product_id,
             is_custom: item.is_custom || false,
@@ -1174,7 +1307,7 @@ if (configElement) {
         return data;
     };
 
-    const submitSale = async (status, amountPaid = 0) => {
+    const submitSale = async (payment) => {
         if (submitting) {
             return;
         }
@@ -1186,41 +1319,33 @@ if (configElement) {
 
         submitting = true;
         paymentConfirm.disabled = true;
+        let failure;
 
         try {
-            let data;
-
-            if (pendingSaleId !== null && status === 'paid') {
-                data = await postJson(config.routes.charge.replace('__SALE__', pendingSaleId), {
-                    amount_paid: round(amountPaid),
-                    payment_method: paymentMethod?.value || 'cash',
-                });
-            } else {
-                data = await postJson(config.routes.store, buildPayload(status, amountPaid));
-            }
+            const data = pendingSaleId !== null
+                ? await postJson(config.routes.charge.replace('__SALE__', pendingSaleId), payment)
+                : await postJson(config.routes.store, buildPayload('paid', payment));
 
             paymentDialog.close();
 
             if (data?.sale) {
-                if (status === 'paid') {
-                    lastSale = data.sale;
-                    renderLastSale();
+                lastSale = data.sale;
+                renderLastSale();
 
-                    if (permissions.tickets_own && config.routes.ticketData) {
-                        try {
-                            const ticketResponse = await fetch(config.routes.ticketData.replace('__SALE__', data.sale.id), {
-                                headers: { Accept: 'application/json' },
-                            });
+                if (permissions.tickets_own && config.routes.ticketData) {
+                    try {
+                        const ticketResponse = await fetch(config.routes.ticketData.replace('__SALE__', data.sale.id), {
+                            headers: { Accept: 'application/json' },
+                        });
 
-                            if (ticketResponse.ok) {
-                                const { sale } = await ticketResponse.json();
-                                lastSale.amount_paid = sale.amount_paid;
-                                lastSale.change_amount = sale.change_amount;
-                                renderLastSale();
-                            }
-                        } catch (error) {
-                            // No bloquea el flujo si no se pueden cargar los detalles del ticket
+                        if (ticketResponse.ok) {
+                            const { sale } = await ticketResponse.json();
+                            lastSale.amount_paid = sale.amount_paid;
+                            lastSale.change_amount = sale.change_amount;
+                            renderLastSale();
                         }
+                    } catch (error) {
+                        // No bloquea el flujo si no se pueden cargar los detalles del ticket
                     }
                 }
 
@@ -1229,41 +1354,176 @@ if (configElement) {
                 window.location.href = data.redirect;
             }
         } catch (error) {
-            if (paymentError) {
-                paymentError.textContent = error.message;
-                paymentError.classList.remove('hidden');
-            }
-
+            failure = error.message;
             showError(error.message);
         } finally {
             submitting = false;
-            paymentConfirm.disabled = false;
+            if (paymentDialog.open) {
+                updateChange();
+            } else {
+                paymentConfirm.disabled = false;
+            }
         }
+
+        if (failure) {
+            paymentError.textContent = failure;
+            paymentError.classList.remove('hidden');
+        }
+    };
+
+    const maxPaidCents = 999_999_999_999;
+    const readMixedCents = (value) => {
+        const amount = value.trim();
+        if (!amount) return 0;
+        if (!/^(?:\d+(?:[.,]\d{0,2})?|[.,]\d{1,2})$/.test(amount)) return null;
+
+        const [whole, fraction = ''] = amount.split(/[.,]/);
+        const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+        return cents <= maxPaidCents ? cents : null;
+    };
+
+    const readMixedPayment = (totalCents) => {
+        const amounts = Object.fromEntries(Object.entries(mixedAmountInputs).map(([method, input]) => [
+            method, readMixedCents(input.value),
+        ]));
+        const { cash, card, transfer, credit } = amounts;
+        if (credit === 0) {
+            resetCreditCustomer();
+        }
+        paymentCreditFields.hidden = !(credit > 0);
+
+        const nonCash = card + transfer + credit;
+        if (Object.values(amounts).includes(null)) {
+            return { error: 'Ingresa importes válidos con hasta dos decimales.' };
+        }
+        if (nonCash > totalCents) {
+            return { error: 'La tarjeta, la transferencia y el crédito no pueden superar el total.' };
+        }
+        if (cash + card + transfer > maxPaidCents) {
+            return { error: 'El importe recibido supera el máximo permitido.' };
+        }
+
+        const balance = totalCents - nonCash - cash;
+        if (balance > 0) {
+            return { balance, error: `Faltan ${formatMoney(balance / 100)} para cubrir el total.` };
+        }
+
+        let customer = {};
+        if (credit > 0) {
+            const name = paymentCreditName.value.trim();
+            const phone = paymentCreditPhone.value.trim();
+            if (paymentCreditNew.checked && name) {
+                customer = { customer_name: name, ...(phone && { customer_phone: phone }) };
+            } else if (!paymentCreditNew.checked && paymentCreditCustomer.value) {
+                customer = { customer_credit_id: paymentCreditCustomer.value };
+            } else {
+                return { balance, error: 'Selecciona una cuenta de Abonos o registra un cliente con su nombre.' };
+            }
+        }
+
+        return {
+            balance,
+            payment: {
+                payment_method: 'mixed',
+                payment_breakdown: Object.fromEntries(Object.entries(amounts).map(([method, cents]) => [
+                    method, `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`,
+                ])),
+                ...customer,
+            },
+        };
     };
 
     const updateChange = () => {
         const total = pendingSaleId !== null ? Number(paymentTotal.dataset.total || 0) : totals().total;
-        const showAmount = !paymentMethod || paymentMethod.value === 'cash' || paymentMethod.value === 'mixed';
+        const method = paymentMethod?.value || 'cash';
+        const mixed = method === 'mixed';
         const amountGroup = document.getElementById('payment-amount-group');
 
         if (amountGroup) {
-            amountGroup.style.display = showAmount ? 'block' : 'none';
+            amountGroup.style.display = method === 'cash' ? 'block' : 'none';
         }
+        paymentMixed.hidden = !mixed;
 
-        if (!showAmount) {
+        if (!mixed && method !== 'cash') {
             paymentAmount.value = total.toFixed(2);
         }
 
-        const paid = Number(paymentAmount.value) || 0;
-        const change = round(paid - total);
-        const missing = change < 0;
+        let payment, error, change, missing;
+        if (mixed) {
+            const result = readMixedPayment(Math.round(total * 100));
+            const balance = result.balance ?? 0;
+            missing = balance > 0;
+            change = Math.max(0, -balance) / 100;
+            paymentRemaining.textContent = result.balance == null ? '—' : formatMoney(Math.max(0, balance) / 100);
+            payment = result.payment;
+            error = result.error;
+        } else {
+            const paid = Number(paymentAmount.value) || 0;
+            const difference = round(paid - total);
+            missing = difference < 0;
+            change = Math.max(0, difference);
+            payment = missing ? null : { amount_paid: round(paid), payment_method: method };
+            error = missing ? `Faltan ${formatMoney(-difference)} para cubrir el total.` : '';
+        }
 
-        paymentChange.textContent = missing ? formatMoney(0) : formatMoney(change);
+        paymentChange.textContent = formatMoney(change);
         paymentChange.classList.toggle('text-mz-error', missing);
         paymentChange.classList.toggle('text-mz-text-primary', !missing);
-        paymentError.classList.toggle('hidden', !missing);
-        paymentError.textContent = missing ? `Faltan ${formatMoney(Math.abs(change))} para cubrir el total.` : '';
-        paymentConfirm.disabled = missing || submitting;
+        paymentError.classList.toggle('hidden', !error);
+        paymentError.textContent = error || '';
+        paymentConfirm.disabled = !payment || submitting;
+        return payment;
+    };
+
+    const searchCreditCustomers = async (event) => {
+        event.preventDefault();
+        if (paymentMixed.hidden || paymentCreditFields.hidden || paymentCreditNew.checked) return;
+
+        const query = paymentCreditQuery.value.trim();
+        clearCreditSearch();
+        updateChange();
+        if (!query) {
+            paymentCreditSearchStatus.textContent = 'Escribe un nombre o teléfono para buscar.';
+            return;
+        }
+
+        const version = creditSearchVersion;
+        paymentCreditSearchStatus.textContent = 'Buscando clientes…';
+        try {
+            const params = new URLSearchParams({ q: query });
+            const response = await fetch(`${config.routes.creditCustomers}?${params}`, {
+                headers: { Accept: 'application/json' },
+            });
+            if (!response.ok) throw new Error();
+            const { customers } = await response.json();
+            if (version !== creditSearchVersion) return;
+
+            if (customers.length === 0) {
+                paymentCreditSearchStatus.textContent = 'No se encontraron clientes.';
+                return;
+            }
+
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = 'Selecciona una cuenta';
+            paymentCreditCustomer.appendChild(placeholder);
+            for (const customer of customers) {
+                const option = document.createElement('option');
+                option.value = String(customer.id);
+                option.textContent = `${customer.name} · ${customer.phone || 'Sin teléfono'} · #${customer.id}`;
+                paymentCreditCustomer.appendChild(option);
+            }
+            paymentCreditCustomer.value = '';
+            paymentCreditSearchStatus.textContent = 'Selecciona una cuenta de los resultados.';
+            paymentCreditMatches.hidden = false;
+            if (paymentDialog.open && paymentCreditSearchForm.contains(document.activeElement)) {
+                paymentCreditCustomer.focus();
+            }
+        } catch {
+            if (version === creditSearchVersion) {
+                paymentCreditSearchStatus.textContent = 'No se pudieron buscar clientes. Inténtalo de nuevo.';
+            }
+        }
     };
 
     const openPayment = () => {
@@ -1280,7 +1540,9 @@ if (configElement) {
         updateChange();
 
         paymentDialog.showModal();
-        if (!paymentMethod || paymentMethod.value === 'cash' || paymentMethod.value === 'mixed') {
+        if (paymentMethod?.value === 'mixed') {
+            mixedAmountInputs.cash.focus();
+        } else if (!paymentMethod || paymentMethod.value === 'cash') {
             paymentAmount.focus();
             paymentAmount.select();
         } else {
@@ -1336,6 +1598,7 @@ if (configElement) {
             cancelCustomDiscount();
             hideDiscountNotice();
             paymentTotal.dataset.total = String(sale.total);
+            resetMixedPayment();
             if (paymentMethod) {
                 paymentMethod.value = sale.payment_method || 'cash';
             }
@@ -1737,6 +2000,23 @@ if (configElement) {
     });
 
     paymentAmount?.addEventListener('input', updateChange);
+    for (const input of Object.values(mixedAmountInputs)) {
+        input.addEventListener('focus', () => input.select());
+        input.addEventListener('input', updateChange);
+    }
+    paymentCreditSearchForm.addEventListener('submit', searchCreditCustomers);
+    paymentCreditQuery.addEventListener('input', () => {
+        clearCreditSearch();
+        updateChange();
+    });
+    paymentCreditCustomer.addEventListener('change', updateChange);
+    paymentCreditNew.addEventListener('change', () => {
+        updateCreditCustomerMode();
+        (paymentCreditNew.checked ? paymentCreditName : paymentCreditQuery).focus();
+        updateChange();
+    });
+    paymentCreditName.addEventListener('input', updateChange);
+    paymentCreditPhone.addEventListener('input', updateChange);
 
     const reopenMyDay = async () => {
         try {
@@ -1776,7 +2056,7 @@ if (configElement) {
         submitting = true;
 
         try {
-            await postJson(config.routes.store, buildPayload('pending', 0));
+            await postJson(config.routes.store, buildPayload('pending'));
             resetSale();
             // El ticket ya quedó guardado aunque falle la actualización del conteo.
             await refreshPendingSales().catch(() => {});
@@ -1864,13 +2144,13 @@ if (configElement) {
     document.getElementById('pos-print-ticket')?.addEventListener('click', () => printTicketById(lastSale?.id));
 
     paymentConfirm?.addEventListener('click', () => {
-        updateChange();
+        const payment = updateChange();
 
         if (paymentConfirm.disabled) {
             return;
         }
 
-        submitSale('paid', Number(paymentAmount.value) || 0);
+        submitSale(payment);
     });
 
     document.querySelectorAll('[data-close-dialog]').forEach((button) => {

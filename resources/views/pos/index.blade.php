@@ -229,7 +229,7 @@
     </dialog>
 
     <!-- MODAL DE COBRO (Payment Dialog) -->
-    <dialog id="payment-dialog" class="w-full max-w-lg rounded-2xl border border-mz-border-light bg-mz-bg-surface shadow-2xl shadow-black/95 p-0 overflow-hidden" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); box-sizing: border-box;">
+    <dialog id="payment-dialog" aria-labelledby="payment-title" class="w-full max-w-lg max-h-[calc(100dvh-2rem)] rounded-2xl border border-mz-border-light bg-mz-bg-surface shadow-2xl shadow-black/95 p-0 overflow-y-auto" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); box-sizing: border-box;">
         <!-- Header del Modal -->
         <div class="border-b border-mz-border-light px-6 py-4.5 bg-mz-bg-surface-2/40 flex items-center justify-between">
             <div class="flex items-center gap-3">
@@ -237,7 +237,7 @@
                     <x-icon name="banknotes" class="size-5" />
                 </div>
                 <div>
-                    <h2 class="text-base font-bold text-mz-text-primary">Cobrar venta</h2>
+                    <h2 id="payment-title" class="text-base font-bold text-mz-text-primary">Cobrar venta</h2>
                     <p class="text-xs text-mz-text-muted">Selecciona método de pago e ingresa el importe</p>
                 </div>
             </div>
@@ -254,7 +254,7 @@
                     <option value="cash">Efectivo</option>
                     <option value="card">Tarjeta de débito / crédito</option>
                     <option value="transfer">Transferencia bancaria</option>
-                    <option value="mixed">Mixto (efectivo + otro)</option>
+                    <option value="mixed">Mixto</option>
                 </select>
             </div>
 
@@ -297,6 +297,61 @@
                 </div>
             </div>
 
+            <div id="payment-mixed" hidden class="space-y-4">
+                <fieldset>
+                    <legend class="mb-2 text-xs font-bold uppercase tracking-wider text-mz-text-muted">Importes por método</legend>
+                    <div class="grid grid-cols-2 gap-3">
+                        @foreach (['cash' => 'Efectivo', 'credit' => 'Crédito', 'card' => 'Tarjeta', 'transfer' => 'Transferencia'] as $method => $label)
+                            <label for="payment-mixed-{{ $method }}" class="text-xs font-semibold text-mz-text-secondary">
+                                {{ $label }}
+                                <input id="payment-mixed-{{ $method }}" type="text" inputmode="decimal" autocomplete="off" value="0.00"
+                                       class="mz-input mt-1 rounded-xl text-right font-semibold tabular-nums">
+                            </label>
+                        @endforeach
+                    </div>
+                </fieldset>
+
+                <fieldset id="payment-credit-fields" hidden class="space-y-3 rounded-xl border border-mz-border-light/60 p-3">
+                    <legend class="px-1 text-xs font-bold uppercase tracking-wider text-mz-text-muted">Cliente del crédito</legend>
+                    <div id="payment-credit-search-panel" class="space-y-2">
+                        <form id="payment-credit-search-form">
+                            <label for="payment-credit-query" class="text-xs font-semibold text-mz-text-secondary">Busca por nombre o teléfono</label>
+                            <div class="mt-1 flex gap-2">
+                                <input id="payment-credit-query" type="search" autocomplete="off" maxlength="150" class="mz-input min-w-0 rounded-xl">
+                                <button type="submit" class="rounded-xl border border-mz-accent-primary/40 bg-mz-accent-primary/10 px-3 text-xs font-bold text-mz-accent-primary transition-colors hover:bg-orange-700 hover:text-white">Buscar</button>
+                            </div>
+                        </form>
+                        <p id="payment-credit-search-status" role="status" class="text-xs text-mz-text-muted"></p>
+                        <label id="payment-credit-matches" for="payment-credit-customer" hidden>
+                            <span class="text-xs font-semibold text-mz-text-secondary">Cuenta de Abonos</span>
+                            <select id="payment-credit-customer" class="mz-select mt-1 appearance-auto rounded-xl"></select>
+                        </label>
+                    </div>
+
+                    <label class="flex items-center gap-2 text-xs font-semibold text-mz-text-secondary">
+                        <input id="payment-credit-new" type="checkbox" class="mz-checkbox" aria-controls="payment-credit-new-fields">
+                        Registrar cliente nuevo
+                    </label>
+                    <div id="payment-credit-new-fields" hidden>
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            <label for="payment-credit-name" class="text-xs font-semibold text-mz-text-secondary">
+                                Nombre
+                                <input id="payment-credit-name" type="text" maxlength="150" autocomplete="off" class="mz-input mt-1 rounded-xl">
+                            </label>
+                            <label for="payment-credit-phone" class="text-xs font-semibold text-mz-text-secondary">
+                                Teléfono (opcional)
+                                <input id="payment-credit-phone" type="tel" maxlength="30" autocomplete="off" class="mz-input mt-1 rounded-xl">
+                            </label>
+                        </div>
+                    </div>
+                </fieldset>
+
+                <div class="flex items-center justify-between rounded-xl border border-mz-border-light/60 bg-mz-bg-surface-2/60 px-4 py-3">
+                    <span class="text-xs font-bold uppercase tracking-wider text-mz-text-muted">Restante</span>
+                    <span id="payment-remaining" class="font-display text-xl font-black tabular-nums text-mz-text-primary">$0.00</span>
+                </div>
+            </div>
+
             <!-- Cambio -->
             <div class="flex items-center justify-between rounded-xl border border-mz-border-light/60 bg-mz-bg-surface-2/60 p-4">
                 <div>
@@ -306,7 +361,7 @@
                 <span id="payment-change" class="font-display text-3xl font-black tabular-nums text-mz-text-primary">$0.00</span>
             </div>
 
-            <p id="payment-error" class="hidden rounded-xl bg-mz-error/15 border border-mz-error/30 p-3 text-xs font-bold text-mz-error text-center"></p>
+            <p id="payment-error" role="status" class="hidden rounded-xl bg-mz-error/15 border border-mz-error/30 p-3 text-xs font-bold text-mz-error text-center"></p>
         </div>
 
         <!-- Footer del Modal -->
@@ -657,6 +712,7 @@
                 </div>
 
                 <div id="day-sales-cancelled" hidden class="rounded-xl border-2 border-mz-error bg-mz-error/15 py-3 text-center font-display text-3xl font-black tracking-[0.3em] text-mz-error">CANCELADO</div>
+                <p id="day-sales-refund-result" role="status" hidden class="rounded-xl border border-mz-success/30 bg-mz-success/10 p-2 text-xs text-mz-success"></p>
 
                 <div class="min-h-0 flex-1 overflow-auto rounded-xl border border-mz-border-light pos-scrollbar">
                     <table class="w-full text-left text-xs">
@@ -698,6 +754,19 @@
         </div>
     </dialog>
 
+    <dialog id="day-refund-dialog" aria-labelledby="day-refund-title" class="m-auto w-[min(92vw,34rem)] rounded-2xl border border-mz-border bg-mz-bg-surface p-5 text-mz-text-primary shadow-2xl backdrop:bg-black/60">
+        <form id="day-refund-form" class="space-y-4">
+            <h2 id="day-refund-title" class="text-base font-bold">Registrar devolución</h2>
+            <p id="day-refund-summary" class="text-sm text-mz-text-secondary"></p>
+            @include('pos.returns.refund-fields')
+            <p id="day-refund-error" role="alert" hidden class="text-sm text-mz-error"></p>
+            <div class="flex flex-wrap justify-end gap-2">
+                <button type="button" id="day-refund-back" data-close-dialog="day-refund-dialog" class="x-button x-button-secondary">Volver</button>
+                <button type="submit" id="day-refund-confirm" class="x-button x-button-primary">Confirmar</button>
+            </div>
+        </form>
+    </dialog>
+
     <style>
         /* Tailwind genera .inline-flex después de .hidden: hace falta especificidad para ocultar de verdad. */
         #pos-reopen-day.hidden { display: none; }
@@ -709,6 +778,7 @@
                 'search' => route('pos.products.search'),
                 'frequent' => route('pos.products.frequent'),
                 'store' => route('pos.sales.store'),
+                'creditCustomers' => route('pos.sales.credit-customers'),
                 'charge' => route('pos.sales.charge', ['sale' => '__SALE__']),
                 'show' => route('pos.sales.show', ['sale' => '__SALE__']),
                 'cancel' => route('pos.sales.cancel', ['sale' => '__SALE__']),

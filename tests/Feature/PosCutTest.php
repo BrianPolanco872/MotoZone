@@ -142,6 +142,31 @@ class PosCutTest extends TestCase
         $response->assertSee('data-pos-theme="light"', false)->assertSee('id="pos-theme-toggle"', false);
     }
 
+    public function test_cut_shows_each_mixed_payment_method_and_keeps_credit_out_of_customer_payments(): void
+    {
+        $this->freezeTime();
+        $admin = User::factory()->create()->assignRole('admin');
+        $sale = $this->makePaidSale($admin, 1000, 'mixed-cut-display');
+        $sale->update([
+            'payment_method' => 'mixed',
+            'charged_by' => $admin->id,
+            'payment_breakdown' => [
+                'cash' => 35000, 'card' => 30000, 'transfer' => 20000, 'credit' => 15000, 'christmas_cash' => 0,
+            ],
+            'amount_paid' => 900,
+            'change_amount' => 50,
+        ]);
+
+        $this->actingAs($admin)->get(route('pos.cuts.index'))
+            ->assertOk()
+            ->assertSeeInOrder([
+                'Pagos de contado', 'Efectivo', '$350.00', 'Tarjeta', '$300.00', 'Transferencia', '$200.00',
+                'Crédito otorgado', '$150.00', 'Pagos de clientes (total)', '$0.00',
+            ])
+            ->assertDontSee('Pagos mixtos sin desglose')
+            ->assertDontSee('No hay movimientos en esta fecha');
+    }
+
     public function test_cut_can_be_generated_and_persisted(): void
     {
         $employee = User::factory()->create()->assignRole('empleado');

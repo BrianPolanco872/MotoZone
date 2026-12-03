@@ -82,6 +82,7 @@ class PosCutPdfTest extends TestCase
         $this->assertStringContainsString('$425.00', $content);
         $this->assertStringContainsString('Desglose por empleado no disponible', $content);
         $this->assertStringNotContainsString('Empleado posterior', $content);
+        $this->assertStringNotContainsString('otorgado', $content);
     }
 
     public function test_employee_pdf_version_uses_own_scope_instead_of_global_or_requested_other_employee(): void
@@ -208,6 +209,28 @@ class PosCutPdfTest extends TestCase
         $this->assertStringContainsString('Pagos mixtos sin desglose', $content);
         $this->assertStringContainsString('$1,250.00', $content);
         $this->assertStringNotContainsString('>CUADRA<', $content);
+    }
+
+    #[DataProvider('exportRoutes')]
+    public function test_exports_show_the_saved_payment_breakdown_without_a_legacy_warning(string $route): void
+    {
+        $manager = $this->manager();
+        $totals = $this->totals(1000);
+        $totals['sales'] = [
+            'total' => 1000, 'total_cash' => 350, 'total_card' => 300, 'total_transfer' => 200,
+            'total_credit' => 150, 'total_non_cash' => 500, 'total_mixed' => 0,
+        ];
+        $totals['customer_payments'] = 12;
+        $this->cut($manager, $totals);
+
+        $response = $this->actingAs($manager)->get(route($route, ['date' => '2026-10-12']));
+
+        $response->assertOk();
+        $content = $route === 'pos.cuts.pdf' ? $this->pdfStreams($response->getContent()) : $response->getContent();
+        foreach (['Tarjeta', '$300.00', 'Transferencia', '$200.00', 'otorgado', '$150.00', '$350.00', '$12.00'] as $text) {
+            $this->assertStringContainsString($text, $content);
+        }
+        $this->assertStringNotContainsString('Pagos mixtos sin desglose', $content);
     }
 
     public static function exportRoutes(): array

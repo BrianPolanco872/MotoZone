@@ -10,6 +10,7 @@
 @section('content')
     <?php
         $t = $totals['totals'] ?? [];
+        $salesSection = $totals['sales'] ?? [];
         $cp = $totals['computer_panel'] ?? [];
         $cb = $totals['cash_box_panel'] ?? [];
         $co = $totals['cash_out'] ?? [];
@@ -21,7 +22,11 @@
         $cashCounted = $hasSnapshot ? ((float) ($snapshot->cash_counted ?? 0)) : 0.0;
         $countedDiff = $hasSnapshot ? ((float) ($snapshot->difference ?? 0)) : 0.0;
         $countedReconciled = $hasSnapshot ? ((bool) ($snapshot->is_reconciled ?? false)) : false;
-        $hasAnyMovement = (float) ($t['sales']['total'] ?? 0) > 0 || (float) ($cp['cash_in_total'] ?? 0) > 0 || (float) ($cb['cash_out'] ?? 0) > 0;
+        $hasAnyMovement = (float) ($salesSection['total'] ?? $t['sales'] ?? 0) > 0
+            || (float) ($t['refunds'] ?? 0) > 0
+            || (float) ($totals['customer_payments'] ?? 0) > 0
+            || (float) ($cp['cash_in_total'] ?? 0) > 0
+            || (float) ($cb['cash_out'] ?? 0) > 0;
 
         $isToday = $date->isToday();
         $globalDayClosed = $globalDayClosed ?? \App\Models\DailyCut::isDayClosed($date->toDateString());
@@ -227,20 +232,37 @@
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-6">
         {{-- Pagos de contado --}}
         <div class="mz-card mz-card-padded">
-            <h3 class="text-lg font-semibold text-mz-text-primary mb-4">Pagos de contado</h3>
+            <h3 class="text-lg font-semibold text-mz-text-primary mb-4">Pagos de contado y crédito</h3>
             <table class="w-full text-sm text-mz-text-secondary">
                 <tr class="border-b border-mz-border-light">
                     <td class="py-3">Efectivo</td>
-                    <td class="py-3 text-right">${{ number_format((float) ($totals['sales']['total_cash'] ?? 0), 2) }}</td>
+                    <td class="py-3 text-right">${{ number_format((float) ($salesSection['total_cash'] ?? 0), 2) }}</td>
                 </tr>
-                <tr class="border-b border-mz-border-light">
-                    <td class="py-3">Tarjeta</td>
-                    <td class="py-3 text-right">${{ number_format((float) ($totals['sales']['total_non_cash'] ?? 0), 2) }}</td>
-                </tr>
-                <tr class="border-b border-mz-border-light">
-                    <td class="py-3">Transferencia</td>
-                    <td class="py-3 text-right">$0.00</td>
-                </tr>
+                @if (isset($salesSection['total_card']))
+                    <tr class="border-b border-mz-border-light">
+                        <td class="py-3">Tarjeta</td>
+                        <td class="py-3 text-right">${{ number_format((float) $salesSection['total_card'], 2) }}</td>
+                    </tr>
+                    <tr class="border-b border-mz-border-light">
+                        <td class="py-3">Transferencia</td>
+                        <td class="py-3 text-right">${{ number_format((float) $salesSection['total_transfer'], 2) }}</td>
+                    </tr>
+                    <tr class="border-b border-mz-border-light font-semibold">
+                        <td class="py-3">Crédito otorgado</td>
+                        <td class="py-3 text-right">${{ number_format((float) $salesSection['total_credit'], 2) }}</td>
+                    </tr>
+                @else
+                    <tr class="border-b border-mz-border-light">
+                        <td class="py-3">Otros medios de pago</td>
+                        <td class="py-3 text-right">${{ number_format((float) ($salesSection['total_non_cash'] ?? 0), 2) }}</td>
+                    </tr>
+                @endif
+                @if (($salesSection['total_mixed'] ?? 0) > 0)
+                    <tr class="border-b border-mz-border-light">
+                        <td class="py-3">Pagos mixtos sin desglose</td>
+                        <td class="py-3 text-right">${{ number_format((float) $salesSection['total_mixed'], 2) }}</td>
+                    </tr>
+                @endif
                 <tr class="border-b border-mz-border-light">
                     <td class="py-3">Pagos de clientes (total)</td>
                     <td class="py-3 text-right">
@@ -312,7 +334,7 @@
     {{-- Franja inferior fija --}}
     <div class="border border-mz-border rounded-lg p-5 bg-mz-bg-surface-2">
         <div class="flex justify-between text-xl font-bold text-mz-text-primary border-b border-mz-border-light pb-3 mb-3">
-            <span>Ventas totales</span>
+            <span>Ventas netas</span>
             <span class="text-right">${{ number_format((float) ($t['net_sales'] ?? 0), 2) }}</span>
         </div>
         <div class="flex justify-between text-xl font-bold text-mz-text-primary">

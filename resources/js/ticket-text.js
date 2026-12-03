@@ -106,6 +106,7 @@ export function formatearTicket({ business, ticket, sale }) {
     if (ticket.show_tax) pair('IVA incluido', money(sale.tax_total));
     pair('Total', money(sale.total));
     pair('Pago con', money(sale.amount_paid));
+    if (Number(sale.credit_amount) > 0) pair('A crédito', money(sale.credit_amount));
     pair('Cambio', money(sale.change_amount));
     center(`Método de pago: ${sale.payment_method}`);
     lines.push(blank);

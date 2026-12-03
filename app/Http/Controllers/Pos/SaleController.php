@@ -92,7 +92,8 @@ class SaleController extends Controller
 
         $this->authorizeSaleAccess($request->user(), $sale);
 
-        $sale = $service->chargePending($sale, $request->user(), $request->validated('amount_paid'), $request->validated('payment_method'));
+        $data = $request->validated();
+        $sale = $service->chargePending($sale, $user, $data['amount_paid'] ?? null, $data['payment_method'] ?? null, $data);
 
         if ($request->expectsJson()) {
             return response()->json([
@@ -111,8 +112,9 @@ class SaleController extends Controller
         $wasPaid = $sale->isPaid();
         $before = $sale->only(['status', 'notes']);
 
+        $return = null;
         if ($wasPaid) {
-            $this->returns->cancelPaidSaleNow($request->user(), $sale);
+            $return = $this->returns->cancelPaidSaleNow($request->user(), $sale, $request->input('refund'));
         } else {
             $service->cancelPending($sale, $request->user());
         }
@@ -128,7 +130,11 @@ class SaleController extends Controller
         ]);
 
         if ($request->expectsJson()) {
-            return response()->json(['ok' => true, 'redirect' => $wasPaid ? route('pos.sales.day') : route('pos.sales.pending')]);
+            return response()->json([
+                'ok' => true,
+                'redirect' => $wasPaid ? route('pos.sales.day') : route('pos.sales.pending'),
+                'refund_breakdown' => $return?->refund_breakdown,
+            ]);
         }
 
         return redirect()->route($wasPaid ? 'pos.sales.day' : 'pos.sales.pending')
@@ -207,8 +213,15 @@ class SaleController extends Controller
             ->withSum(['returns as refunded_total' => fn ($query) => $query->where('status', SaleReturn::STATUS_APPROVED)], 'total')
             ->orderByDesc('paid_at')
             ->limit(100)
-            ->get()
-            ->map(fn (Sale $sale): array => [
+            ->get();
+        $sales->filter(fn (Sale $sale): bool => $sale->isPaid() && $sale->payment_breakdown !== null)
+            ->load([
+                'customerCredit.payments',
+                'returns' => fn ($returns) => $returns->where('status', SaleReturn::STATUS_APPROVED),
+            ]);
+
+        return response()->json([
+            'sales' => $sales->map(fn (Sale $sale): array => [
                 'id' => $sale->id,
                 'code' => $sale->folio,
                 'status' => $sale->status,
@@ -219,6 +232,7 @@ class SaleController extends Controller
                 'item_count' => $sale->items->count(),
                 'total' => round((float) $sale->total - (float) ($sale->refunded_total ?? 0), 2),
                 'amount_paid' => (float) $sale->amount_paid,
+                'refund_availability' => $this->returns->refundAvailability($sale),
                 'items' => $sale->items->map(fn (SaleItem $item): array => [
                     'id' => $item->id,
                     'sku' => $item->sku,
@@ -228,10 +242,11 @@ class SaleController extends Controller
                     'available_quantity' => $item->availableReturnQuantity(),
                     'unit_price' => (float) $item->unit_price,
                     'line_total' => (float) $item->line_total,
+                    'refundable_cents' => $sale->payment_breakdown === null ? null
+                        : $this->returns->refundCents($item, $item->availableReturnQuantity(), true),
                 ])->all(),
-            ]);
-
-        return response()->json(['sales' => $sales]);
+            ]),
+        ]);
     }
 
     public function returnItem(Request $request, Sale $sale, SaleItem $saleItem): JsonResponse
@@ -244,11 +259,7 @@ class SaleController extends Controller
             'quantity' => ['nullable', 'numeric', 'min:0', 'max:9999'],
         ]);
 
-        $quantity = isset($validated['quantity'])
-            ? (float) $validated['quantity']
-            : $saleItem->availableReturnQuantity();
-
-        $return = $this->returns->returnSingleItemNow($request->user(), $sale, $saleItem, $quantity);
+        $return = $this->returns->returnSingleItemNow($request->user(), $sale, $saleItem, $validated['quantity'] ?? null, $request->input('refund'));
 
         $this->audit->log([
             'action' => AuditLog::ACTION_RETURN_SALE,
@@ -258,14 +269,15 @@ class SaleController extends Controller
             'after' => [
                 'sale_id' => $sale->id,
                 'sale_item_id' => $saleItem->id,
-                'quantity' => $quantity,
+                'quantity' => $return->items->sole()->quantity,
                 'total' => (float) $return->total,
+                'refund_breakdown' => $return->refund_breakdown,
             ],
         ]);
 
         return response()->json([
             'ok' => true,
-            'return' => ['id' => $return->id, 'total' => (float) $return->total],
+            'return' => ['id' => $return->id, 'total' => (float) $return->total, 'refund_breakdown' => $return->refund_breakdown],
             'item' => [
                 'id' => $saleItem->id,
                 'returned_quantity' => $saleItem->fresh()->returned_quantity,
@@ -373,6 +385,7 @@ class SaleController extends Controller
                         'total' => $sale->total,
                         'tax_total' => $sale->tax_total,
                         'amount_paid' => $sale->amount_paid,
+                        'credit_amount' => ($sale->payment_breakdown['credit'] ?? 0) / 100,
                         'change_amount' => $sale->change_amount,
                         'items' => $sale->items->map(fn (SaleItem $item): array => [
                             'name' => $item->product_name,
@@ -415,6 +428,7 @@ class SaleController extends Controller
                 'subtotal' => (float) $sale->subtotal,
                 'tax_total' => (float) $sale->tax_total,
                 'amount_paid' => (float) $sale->amount_paid,
+                'credit_amount' => ($sale->payment_breakdown['credit'] ?? 0) / 100,
                 'change_amount' => (float) $sale->change_amount,
                 'paid_at' => $sale->paid_at?->format('d/m/Y H:i'),
                 'user' => $sale->user?->name,

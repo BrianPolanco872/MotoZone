@@ -24,6 +24,7 @@ class SaleReturn extends Model
         'status',
         'reason',
         'total',
+        'refund_breakdown',
         'approved_at',
         'rejected_at',
     ];
@@ -32,6 +33,7 @@ class SaleReturn extends Model
     {
         return [
             'total' => 'decimal:2',
+            'refund_breakdown' => 'array',
             'approved_at' => 'datetime',
             'rejected_at' => 'datetime',
         ];
