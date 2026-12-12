@@ -121,7 +121,10 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
             matches(selector) { return selector === '[data-product-thumbnail]' && this.dataset.productThumbnail !== undefined; },
             setAttribute(name, value) { this[name] = value; },
             focus() { document.activeElement = this; },
-            select() {}, reset() {}, scrollIntoView() {},
+            select() {}, reset() {},
+            setAttribute(name, value) { this[name] = value; },
+            scrolledWith: null,
+            scrollIntoView(opts) { this.scrolledWith = opts ?? true; },
             showModal() { this.open = true; },
             close() { this.open = false; void this.emit('close'); },
             async cancel() {
@@ -142,11 +145,59 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
         + 'custom-product-error pos-charge pos-pending pos-new-sale pos-clear '
         + 'bulk-dialog bulk-form bulk-close-btn bulk-name bulk-price bulk-stock-info bulk-available-stock bulk-quantity bulk-amount bulk-total bulk-error bulk-cancel bulk-accept '
         + 'last-sale-indicator last-sale-folio last-sale-paid last-sale-change pos-print-ticket '
-        + 'pos-day-sales day-sales-dialog day-sales-rows day-sales-items day-sales-print').split(' ')) {
+        + 'pos-day-sales day-sales-dialog day-sales-search day-sales-date day-sales-today day-sales-list-region day-sales-rows day-sales-items day-sales-detail-code day-sales-print').split(' ')) {
         elements.set(id, element(id.endsWith('-dialog') ? 'DIALOG' : 'DIV'));
     }
     const get = (id) => elements.get(id);
+    get('day-sales-search').tagName = 'INPUT';
+    get('day-sales-date').tagName = 'INPUT';
+    const daySalesRowMap = new Map();
+    const daySalesRowsEl = get('day-sales-rows');
+    Object.defineProperty(daySalesRowsEl, 'innerHTML', {
+        get() { return this.html || ''; },
+        set(value) {
+            this.html = value;
+            this.children = [];
+            daySalesRowMap.clear();
+            for (const match of String(value).matchAll(/data-day-sale="(\d+)"/g)) {
+                const row = element('TR');
+                row.dataset.daySale = match[1];
+                daySalesRowMap.set(match[1], row);
+            }
+        },
+    });
+    daySalesRowsEl.querySelector = (selector) => {
+        const match = selector.match(/^\[data-day-sale="(\d+)"\]$/);
+        return match ? (daySalesRowMap.get(match[1]) ?? null) : null;
+    };
     const resultsBox = get('pos-results');
+    let searchResultRowsCache = [];
+    const syncSearchResultRows = () => {
+        const ids = [...String(resultsBox.html || '').matchAll(/data-product-id="(\d+)"/g)].map((m) => m[1]);
+        const byId = new Map(searchResultRowsCache.map((r) => [r.dataset.productId, r]));
+        searchResultRowsCache = ids.map((id) => {
+            if (byId.has(id)) return byId.get(id);
+            const row = element('TR');
+            row.dataset.productId = id;
+            return row;
+        });
+    };
+    Object.defineProperty(resultsBox, 'innerHTML', {
+        get() { return this.html || ''; },
+        set(value) {
+            this.html = value;
+            this.children = [];
+            searchResultRowsCache = [];
+            syncSearchResultRows();
+        },
+    });
+    resultsBox.querySelectorAll = (selector) => {
+        if (selector === 'tbody tr[data-product-id]') {
+            syncSearchResultRows();
+            return searchResultRowsCache;
+        }
+        return [];
+    };
     resultsBox.classList.add('hidden');
     const moreButton = element('BUTTON');
     moreButton.dataset.searchMore = '';
@@ -350,14 +401,15 @@ test('the restored last paid ticket survives a new cart and updates after anothe
     assert.equal(ui.requests.length, 1);
 });
 
-test('the day sales modal prints the selected ticket, not the last sale', async () => {
-    const ui = await pos({ lastSale: { id: 16 }, daySales: [{ id: 15, code: 'V-000015' }] });
+test('the day sales modal auto-selects the first sale and prints the selected ticket, not the last sale', async () => {
+    const ui = await pos({ lastSale: { id: 16 }, daySales: [{ id: 15, code: 'V-000015' }, { id: 17, code: 'V-000017' }] });
     await ui.get('pos-day-sales').click();
-    assert.equal(ui.get('day-sales-print').disabled, true);
-    await ui.selectDaySale(15);
+    assert.equal(ui.get('day-sales-print').disabled, false);
+    assert.equal(ui.get('day-sales-detail-code').textContent, 'V-000015');
+    await ui.selectDaySale(17);
     await ui.get('day-sales-print').click();
 
-    assert.deepEqual(ui.printRequests.map(({ url }) => url), ['/ticket/15']);
+    assert.deepEqual(ui.printRequests.map(({ url }) => url), ['/ticket/17']);
     assert.deepEqual(ui.requests, []);
 });
 
@@ -1464,4 +1516,144 @@ test('editing quantity updates the amount field instead of overwriting the new c
     assert.equal(amount.textContent, '$200.00');
     assert.equal(category.textContent, 'Motor');
     assert.equal(ui.get('pos-total').textContent, '$200.00');
+});
+
+test('main search supports ArrowDown, ArrowUp, Enter, mouseover sync, and resets on input', async () => {
+    const catalog = [
+        { id: 11, name: 'Bujia NGK', price: 50, wholesale_price: 40, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+        { id: 12, name: 'Bujia Bosch', price: 75, wholesale_price: 60, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+        { id: 13, name: 'Bujia Denso', price: 90, wholesale_price: 80, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+    ];
+    const ui = await pos({ products: catalog });
+
+    // ArrowDown/ArrowUp when results are closed should not preventDefault
+    const closedDown = await ui.get('pos-search').emit('keydown', { key: 'ArrowDown' });
+    assert.equal(closedDown.defaultPrevented, undefined);
+
+    await ui.results('bujia');
+    const rows = ui.get('pos-results').querySelectorAll('tbody tr[data-product-id]');
+    assert.equal(rows.length, 3);
+
+    // ArrowDown highlights first row and scrolls into view
+    const down1 = await ui.get('pos-search').emit('keydown', { key: 'ArrowDown' });
+    assert.equal(down1.defaultPrevented, true);
+    assert.equal(rows[0].classList.contains('bg-mz-accent-primary/15'), true);
+    assert.equal(rows[0].scrolledWith?.block, 'nearest');
+
+    // ArrowDown moves to second row
+    await ui.get('pos-search').emit('keydown', { key: 'ArrowDown' });
+    assert.equal(rows[0].classList.contains('bg-mz-accent-primary/15'), false);
+    assert.equal(rows[1].classList.contains('bg-mz-accent-primary/15'), true);
+    assert.equal(rows[1].scrolledWith?.block, 'nearest');
+
+    // ArrowUp moves back to first row and clamps at 0
+    await ui.get('pos-search').emit('keydown', { key: 'ArrowUp' });
+    assert.equal(rows[0].classList.contains('bg-mz-accent-primary/15'), true);
+    await ui.get('pos-search').emit('keydown', { key: 'ArrowUp' });
+    assert.equal(rows[0].classList.contains('bg-mz-accent-primary/15'), true);
+
+    // Mouseover syncs active row
+    await ui.get('pos-results').emit('mouseover', { target: rows[2] });
+    assert.equal(rows[2].classList.contains('bg-mz-accent-primary/15'), true);
+    assert.equal(rows[0].classList.contains('bg-mz-accent-primary/15'), false);
+
+    // Enter adds highlighted row (id 13, $90.00)
+    const enterEvent = await ui.get('pos-search').emit('keydown', { key: 'Enter' });
+    assert.equal(enterEvent.defaultPrevented, true);
+    assert.equal(ui.get('pos-total').textContent, '$90.00');
+    assert.equal(ui.get('pos-results').classList.contains('hidden'), true);
+
+    // Typing resets selection and scanner Enter adds products[0]
+    await ui.results('bujia');
+    await ui.get('pos-search').emit('keydown', { key: 'ArrowDown' });
+    await ui.get('pos-search').emit('input');
+    assert.equal(ui.get('pos-results').classList.contains('hidden'), true);
+    ui.get('pos-search').value = '750123';
+    await ui.get('pos-search').emit('keydown', { key: 'Enter' });
+    assert.equal(ui.get('pos-total').textContent, '$140.00');
+});
+
+test('day sales modal auto-selects first sale and navigates with ArrowDown, ArrowUp, and Enter', async () => {
+    const sales = [
+        { id: 101, code: 'V-000101', item_count: 1, time: '10:00', total: 100, amount_paid: 100, items: [] },
+        { id: 102, code: 'V-000102', item_count: 2, time: '10:15', total: 250, amount_paid: 250, items: [] },
+        { id: 103, code: 'V-000103', item_count: 1, time: '10:30', total: 350, amount_paid: 350, items: [] },
+    ];
+    const ui = await pos({ daySales: sales });
+
+    await ui.get('pos-day-sales').click();
+    assert.equal(ui.get('day-sales-dialog').open, true);
+    assert.equal(ui.get('day-sales-detail-code').textContent, 'V-000101');
+
+    // ArrowDown from search input selects second sale and scrolls
+    const ev1 = await ui.get('day-sales-search').emit('keydown', { key: 'ArrowDown' });
+    assert.equal(ev1.defaultPrevented, true);
+    assert.equal(ui.get('day-sales-detail-code').textContent, 'V-000102');
+    const row102 = ui.get('day-sales-rows').querySelector('[data-day-sale="102"]');
+    assert.equal(row102.scrolledWith?.block, 'nearest');
+
+    // ArrowDown from list region selects third sale
+    const ev2 = await ui.get('day-sales-list-region').emit('keydown', { key: 'ArrowDown' });
+    assert.equal(ev2.defaultPrevented, true);
+    assert.equal(ui.get('day-sales-detail-code').textContent, 'V-000103');
+
+    // ArrowUp moves back to second sale
+    await ui.get('day-sales-list-region').emit('keydown', { key: 'ArrowUp' });
+    assert.equal(ui.get('day-sales-detail-code').textContent, 'V-000102');
+
+    // Enter confirms without error
+    const evEnter = await ui.get('day-sales-search').emit('keydown', { key: 'Enter' });
+    assert.equal(evEnter.defaultPrevented, true);
+    assert.equal(ui.get('day-sales-detail-code').textContent, 'V-000102');
+
+    // Date change re-selects first visible sale
+    await ui.get('day-sales-date').emit('change');
+    assert.equal(ui.get('day-sales-detail-code').textContent, 'V-000101');
+});
+
+test('cart items support ArrowDown and ArrowUp navigation when search results are hidden and keep F11 synced', async () => {
+    const catalog = [
+        { id: 21, name: 'Aceite 10W40', price: 100, wholesale_price: 80, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+        { id: 22, name: 'Filtro de aire', price: 150, wholesale_price: 120, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+    ];
+    const ui = await pos({ products: catalog });
+
+    // Add two items to cart
+    ui.get('pos-search').value = '21';
+    await ui.get('pos-search').emit('keydown', { key: 'Enter' });
+    await ui.results('filtro');
+    const searchRows = ui.get('pos-results').querySelectorAll('tbody tr[data-product-id]');
+    await ui.get('pos-results').emit('click', { target: searchRows[1] });
+    assert.equal(ui.get('pos-cart-body').children.length, 2);
+    assert.equal(ui.get('pos-results').classList.contains('hidden'), true);
+
+    const cartRows = ui.get('pos-cart-body').children;
+
+    // ArrowDown from search input selects first cart row and scrolls
+    const down1 = await ui.key('ArrowDown', ui.get('pos-search'));
+    assert.equal(down1.defaultPrevented, true);
+    assert.equal(cartRows[0].classList.contains('ring-1'), true);
+    assert.equal(cartRows[0].scrolledWith?.block, 'nearest');
+
+    // ArrowDown moves to second cart row
+    await ui.key('ArrowDown', ui.get('pos-search'));
+    assert.equal(cartRows[0].classList.contains('ring-1'), false);
+    assert.equal(cartRows[1].classList.contains('ring-1'), true);
+    assert.equal(cartRows[1].scrolledWith?.block, 'nearest');
+
+    // F11 applies wholesale to the arrow-selected second row ($150 -> $120)
+    await ui.key('F11', ui.get('pos-search'));
+    assert.equal(ui.get('pos-total').textContent, '$220.00');
+
+    // ArrowUp moves back to first cart row and clamps at 0
+    await ui.key('ArrowUp', ui.get('pos-search'));
+    assert.equal(ui.get('pos-cart-body').children[0].classList.contains('ring-1'), true);
+    await ui.key('ArrowUp', ui.get('pos-search'));
+    assert.equal(ui.get('pos-cart-body').children[0].classList.contains('ring-1'), true);
+
+    // ArrowDown/ArrowUp inside a quantity input must NOT be intercepted
+    const qtyInput = ui.element('INPUT');
+    qtyInput.dataset = { action: 'quantity', index: '0' };
+    const qtyKey = await ui.key('ArrowDown', qtyInput);
+    assert.equal(qtyKey.defaultPrevented, undefined);
 });

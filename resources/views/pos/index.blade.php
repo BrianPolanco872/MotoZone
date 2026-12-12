@@ -671,7 +671,7 @@
                 <label for="day-sales-search" class="text-xs font-bold text-mz-text-secondary">Buscar por código del producto o descripción de la venta</label>
                 <input id="day-sales-search" type="search" autocomplete="off" placeholder="Código o descripción" class="mz-input h-10 w-full text-sm">
 
-                <div role="region" aria-label="Lista de ventas del día" tabindex="0" class="min-h-0 flex-1 overflow-auto rounded-xl border border-mz-border-light focus-visible:outline-2 focus-visible:outline-mz-accent-primary pos-scrollbar">
+                <div id="day-sales-list-region" role="region" aria-label="Lista de ventas del día" tabindex="0" class="min-h-0 flex-1 overflow-auto rounded-xl border border-mz-border-light focus-visible:outline-2 focus-visible:outline-mz-accent-primary pos-scrollbar">
                     <table class="w-full text-left text-xs">
                         <thead class="sticky top-0 bg-mz-bg-surface-2 text-mz-text-muted">
                             <tr>

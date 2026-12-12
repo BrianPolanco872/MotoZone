@@ -69,6 +69,7 @@ if (configElement) {
     const daySalesDialog = document.getElementById('day-sales-dialog');
     const daySalesSearch = document.getElementById('day-sales-search');
     const daySalesDate = document.getElementById('day-sales-date');
+    const daySalesListRegion = document.getElementById('day-sales-list-region') ?? document.getElementById('day-sales-rows')?.closest('[role="region"]');
     const daySalesRows = document.getElementById('day-sales-rows');
     const daySalesEmpty = document.getElementById('day-sales-empty');
     const daySalesItems = document.getElementById('day-sales-items');
@@ -164,11 +165,40 @@ if (configElement) {
     let productCache = new Map();
     let searchTimer = null;
     let currentSearch = null;
+    let selectedSearchIndex = -1;
+
+    const getSearchResultRows = () => Array.from(resultsBox?.querySelectorAll('tbody tr[data-product-id]') ?? []);
+
+    const setSearchResultSelection = (nextIndex, { scroll = false } = {}) => {
+        const rows = getSearchResultRows();
+
+        if (rows.length === 0) {
+            selectedSearchIndex = -1;
+            return;
+        }
+
+        const clamped = Math.max(0, Math.min(nextIndex, rows.length - 1));
+        selectedSearchIndex = clamped;
+
+        rows.forEach((row, index) => {
+            const active = index === clamped;
+            row.classList.toggle('bg-mz-accent-primary/15', active);
+            row.classList.toggle('ring-1', active);
+            row.classList.toggle('ring-inset', active);
+            row.classList.toggle('ring-mz-accent-primary/50', active);
+            row.setAttribute?.('aria-selected', active ? 'true' : 'false');
+        });
+
+        if (scroll) {
+            rows[clamped]?.scrollIntoView?.({ block: 'nearest' });
+        }
+    };
 
     const closeSearch = () => {
         clearTimeout(searchTimer);
         searchTimer = null;
         currentSearch = null;
+        selectedSearchIndex = -1;
         productCache.clear();
         resultsBox?.classList.add('hidden');
     };
@@ -233,7 +263,7 @@ if (configElement) {
 
     const selectedDaySale = () => daySales.find((sale) => sale.id === selectedDaySaleId) ?? null;
 
-    const loadDaySales = async () => {
+    const loadDaySales = async ({ selectFirst = false } = {}) => {
         if (!config.routes.dayList) {
             return;
         }
@@ -253,13 +283,17 @@ if (configElement) {
         const data = await response.json();
         daySales = data.sales ?? [];
 
-        if (!daySales.some((sale) => sale.id === selectedDaySaleId)) {
-            selectedDaySaleId = null;
+        if (selectFirst || !daySales.some((sale) => sale.id === selectedDaySaleId)) {
+            selectedDaySaleId = daySales[0]?.id ?? null;
             selectedDayItemId = null;
         }
 
         renderDaySales();
         renderDaySaleDetail();
+
+        if (selectFirst && daySalesListRegion) {
+            daySalesListRegion.scrollTop = 0;
+        }
     };
 
     const renderDaySales = () => {
@@ -328,12 +362,17 @@ if (configElement) {
         }
     };
 
-    const selectDaySale = (saleId) => {
+    const selectDaySale = (saleId, { scroll = false } = {}) => {
         if (dayRefundResult) dayRefundResult.hidden = true;
         selectedDaySaleId = saleId;
         selectedDayItemId = null;
         renderDaySales();
         renderDaySaleDetail();
+
+        if (scroll && saleId !== null) {
+            const rowEl = daySalesRows?.querySelector(`[data-day-sale="${saleId}"]`);
+            rowEl?.scrollIntoView?.({ block: 'nearest' });
+        }
     };
 
     const sendDayRefund = async ({ sale, item, url }, refund) => {
@@ -624,10 +663,10 @@ if (configElement) {
             const checked = Boolean(item.discount_selected);
             const active = index === selectedCartIndex;
             const highlighted = checked || (active && !canSelectDiscount(item));
-            const outlined = active && highlighted;
+            const outlined = active;
             row.querySelector('[data-action="discount-select"]').checked = checked;
-            row.classList.toggle('bg-mz-accent-primary/5', highlighted);
-            row.classList.toggle('hover:bg-mz-bg-surface-2/40', !highlighted);
+            row.classList.toggle('bg-mz-accent-primary/5', highlighted || active);
+            row.classList.toggle('hover:bg-mz-bg-surface-2/40', !(highlighted || active));
             row.classList.toggle('ring-1', outlined);
             row.classList.toggle('ring-inset', outlined);
             row.classList.toggle('ring-mz-accent-primary/40', outlined);
@@ -1100,6 +1139,7 @@ if (configElement) {
     };
 
     const renderResults = (products, search) => {
+        selectedSearchIndex = -1;
         productCache = new Map(products.map((product) => [Number(product.id), product]));
 
         if (products.length === 0) {
@@ -1729,9 +1769,42 @@ if (configElement) {
     });
 
     searchInput?.addEventListener('keydown', async (event) => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            if (!resultsBox || resultsBox.classList.contains('hidden')) {
+                return;
+            }
+
+            const rows = getSearchResultRows();
+
+            if (rows.length === 0) {
+                return;
+            }
+
+            event.preventDefault();
+            const nextIndex = event.key === 'ArrowDown'
+                ? (selectedSearchIndex < 0 ? 0 : Math.min(selectedSearchIndex + 1, rows.length - 1))
+                : (selectedSearchIndex <= 0 ? 0 : selectedSearchIndex - 1);
+            setSearchResultSelection(nextIndex, { scroll: true });
+            return;
+        }
+
         if (event.key === 'Enter') {
             event.preventDefault();
-            
+
+            if (resultsBox && !resultsBox.classList.contains('hidden') && selectedSearchIndex >= 0) {
+                const rows = getSearchResultRows();
+                const selectedRow = rows[selectedSearchIndex];
+
+                if (selectedRow) {
+                    const product = productCache.get(Number(selectedRow.dataset.productId));
+
+                    if (product) {
+                        addProduct(product);
+                        return;
+                    }
+                }
+            }
+
             // Forzar búsqueda inmediata al presionar Enter (escáner)
             const products = await searchNow();
 
@@ -1740,6 +1813,21 @@ if (configElement) {
             } else if (products) {
                 showError('Producto no encontrado.');
             }
+        }
+    });
+
+    resultsBox?.addEventListener('mouseover', (event) => {
+        const row = event.target?.closest?.('[data-product-id]');
+
+        if (!row) {
+            return;
+        }
+
+        const rows = getSearchResultRows();
+        const index = rows.indexOf(row);
+
+        if (index !== -1 && index !== selectedSearchIndex) {
+            setSearchResultSelection(index);
         }
     });
 
@@ -1766,6 +1854,25 @@ if (configElement) {
     });
 
     resultsBox?.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            const rows = getSearchResultRows();
+
+            if (rows.length === 0) {
+                return;
+            }
+
+            const currentRow = event.target?.closest?.('[data-product-id]');
+            const currentIndex = currentRow ? rows.indexOf(currentRow) : selectedSearchIndex;
+            const nextIndex = event.key === 'ArrowDown'
+                ? (currentIndex < 0 ? 0 : Math.min(currentIndex + 1, rows.length - 1))
+                : (currentIndex <= 0 ? 0 : currentIndex - 1);
+
+            event.preventDefault();
+            setSearchResultSelection(nextIndex, { scroll: true });
+            rows[nextIndex]?.focus?.();
+            return;
+        }
+
         if (event.key !== 'Enter' && event.key !== ' ') return;
         const row = event.target.closest('[data-product-id]');
         if (!row) return;
@@ -2083,22 +2190,64 @@ if (configElement) {
             daySalesDate.value = localToday();
         }
         daySalesDialog?.showModal();
-        loadDaySales().catch((error) => showError(error.message));
+        daySalesSearch?.focus?.();
+        loadDaySales({ selectFirst: true }).catch((error) => showError(error.message));
     });
 
     daySalesSearch?.addEventListener('input', () => {
         clearTimeout(daySalesTimer);
-        daySalesTimer = setTimeout(() => loadDaySales().catch((error) => showError(error.message)), 250);
+        daySalesTimer = setTimeout(() => {
+            daySalesTimer = null;
+            loadDaySales({ selectFirst: true }).catch((error) => showError(error.message));
+        }, 250);
     });
 
-    daySalesDate?.addEventListener('change', () => loadDaySales().catch((error) => showError(error.message)));
+    daySalesDate?.addEventListener('change', () => loadDaySales({ selectFirst: true }).catch((error) => showError(error.message)));
 
     document.getElementById('day-sales-today')?.addEventListener('click', () => {
         if (daySalesDate) {
             daySalesDate.value = localToday();
         }
-        loadDaySales().catch((error) => showError(error.message));
+        loadDaySales({ selectFirst: true }).catch((error) => showError(error.message));
     });
+
+    const handleDaySalesKeydown = async (event) => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            if (daySales.length === 0) {
+                return;
+            }
+
+            event.preventDefault();
+            const currentIndex = daySales.findIndex((sale) => sale.id === selectedDaySaleId);
+            const nextIndex = event.key === 'ArrowDown'
+                ? (currentIndex === -1 ? 0 : Math.min(currentIndex + 1, daySales.length - 1))
+                : (currentIndex <= 0 ? 0 : currentIndex - 1);
+            const nextSale = daySales[nextIndex];
+
+            if (nextSale) {
+                selectDaySale(nextSale.id, { scroll: true });
+            }
+            return;
+        }
+
+        if (event.key === 'Enter') {
+            event.preventDefault();
+
+            if (event.target === daySalesSearch && daySalesTimer !== null) {
+                clearTimeout(daySalesTimer);
+                daySalesTimer = null;
+                await loadDaySales({ selectFirst: true }).catch((error) => showError(error.message));
+                return;
+            }
+
+            if (daySales.length > 0) {
+                selectDaySale(selectedDaySaleId ?? daySales[0].id, { scroll: true });
+            }
+        }
+    };
+
+    daySalesSearch?.addEventListener('keydown', handleDaySalesKeydown);
+    daySalesListRegion?.addEventListener('keydown', handleDaySalesKeydown);
 
     daySalesRows?.addEventListener('click', (event) => {
         const row = event.target.closest('[data-day-sale]');
@@ -2361,10 +2510,28 @@ if (configElement) {
         }
 
         const editing = event.target?.isContentEditable || event.target?.closest?.('input, textarea, select');
+        const searchResultsVisible = resultsBox
+            && !resultsBox.classList.contains('hidden')
+            && resultsBox.querySelectorAll('tbody tr[data-product-id]').length > 0;
+        const isCartArrow = (event.key === 'ArrowDown' || event.key === 'ArrowUp')
+            && !searchResultsVisible
+            && items.length > 0
+            && (!editing || event.target === searchInput);
         // El buscador mantiene los atajos de función del flujo de escáner, nunca Delete/Escape.
         const scannerShortcut = event.target === searchInput && ['F12', 'F6', 'F7', 'F8', 'F11'].includes(event.key);
 
-        if (editing && !scannerShortcut) {
+        if (editing && !scannerShortcut && !isCartArrow) {
+            return;
+        }
+
+        if (isCartArrow) {
+            event.preventDefault();
+            const nextIndex = event.key === 'ArrowDown'
+                ? (selectedCartIndex === null ? 0 : Math.min(selectedCartIndex + 1, items.length - 1))
+                : (selectedCartIndex === null || selectedCartIndex <= 0 ? 0 : selectedCartIndex - 1);
+            selectedCartIndex = nextIndex;
+            syncCartSelection();
+            cartBody.children[nextIndex]?.scrollIntoView?.({ block: 'nearest' });
             return;
         }
 
