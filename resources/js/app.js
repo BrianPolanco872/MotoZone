@@ -1,4 +1,5 @@
 import './admin/product-form';
+import './admin/products-index';
 import './pos/pos';
 import './home-editor';
 import './carousel';

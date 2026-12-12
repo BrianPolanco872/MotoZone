@@ -110,9 +110,9 @@
                         <th scope="col" class="px-4 py-3"><span class="sr-only">Acciones</span></th>
                     </tr>
                 </thead>
-                <tbody class="divide-y divide-mz-border-light">
+                <tbody id="admin-products-tbody" class="divide-y divide-mz-border-light">
                     @forelse ($products as $product)
-                        <tr class="transition hover:bg-mz-bg-surface-2">
+                        <tr data-product-row data-edit-url="{{ route('admin.products.edit', $product) }}" class="transition hover:bg-mz-bg-surface-2">
                             <td class="px-4 py-3">
                                 <p class="font-medium text-mz-text-primary">{{ $product->name }}</p>
                                 <p class="text-xs text-mz-text-secondary">{{ $product->brand }}</p>
