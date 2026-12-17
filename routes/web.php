@@ -132,6 +132,7 @@ Route::middleware(['auth', 'active', 'role:admin|empleado'])->prefix('pos')->nam
     Route::get('/abonos', [PosCustomerCreditController::class, 'index'])->name('abonos.index');
     Route::get('/abonos/productos', [PosCustomerCreditController::class, 'products'])->name('abonos.products');
     Route::post('/abonos', [PosCustomerCreditController::class, 'store'])->name('abonos.store');
+    Route::delete('/abonos', [PosCustomerCreditController::class, 'destroySelected'])->name('abonos.destroy-selected');
     Route::post('/abonos/{customerCredit}/abonos', [PosCustomerCreditController::class, 'storePayment'])->name('abonos.payments.store');
 });
 

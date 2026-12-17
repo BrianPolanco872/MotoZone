@@ -272,6 +272,34 @@ class CustomerCreditTest extends TestCase
         $this->assertDatabaseCount('customer_payments', 1);
     }
 
+    public function test_selected_credits_without_payments_can_be_deleted_but_history_is_protected(): void
+    {
+        $employee = $this->employee();
+        $deletable = $this->credit(['idempotency_key' => 'abonos-import:folio:999']);
+        $withPayment = $this->credit();
+
+        CustomerPayment::query()->create([
+            'user_id' => $employee->id,
+            'amount' => 25,
+            'method' => 'cash',
+            'reason' => 'Abono a cartera manual',
+            'customer_name' => $withPayment->customer_name,
+            'customer_credit_id' => $withPayment->id,
+            'happened_at' => now(),
+        ]);
+
+        $this->actingAs($employee)
+            ->delete(route('pos.abonos.destroy-selected'), [
+                'credit_ids' => [$deletable->id, $withPayment->id],
+            ])
+            ->assertRedirect(route('pos.abonos.index'))
+            ->assertSessionHas('status');
+
+        $this->assertDatabaseMissing('customer_credits', ['id' => $deletable->id]);
+        $this->assertDatabaseHas('customer_credits', ['id' => $withPayment->id]);
+        $this->assertDatabaseHas('customer_payments', ['customer_credit_id' => $withPayment->id]);
+    }
+
     /**
      * @return array<string, string>
      */

@@ -105,6 +105,15 @@
 
         {{-- Cuentas --}}
         <section class="flex flex-col gap-4 lg:col-span-2">
+            <form id="credit-delete-form" method="POST" action="{{ route('pos.abonos.destroy-selected') }}" class="hidden" data-delete-form>
+                @csrf
+                @method('DELETE')
+                <button type="submit" class="x-button x-button-danger size-sm">
+                    <x-icon name="trash" class="size-4" />
+                    <span data-delete-label>Eliminar seleccionados</span>
+                </button>
+            </form>
+
             <form method="GET" action="{{ route('pos.abonos.index') }}" class="mz-card mz-card-padded flex flex-col gap-3 sm:flex-row sm:items-end" data-filter-form>
                 <div class="flex-1">
                     <label for="credit-q" class="mb-1 block text-xs font-semibold uppercase tracking-[0.12em] text-mz-text-muted">Buscar persona</label>
@@ -129,19 +138,22 @@
                     @endphp
                     <article class="mz-card mb-4 p-4 sm:p-5">
                         <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                            <div class="min-w-0">
-                                <div class="flex flex-wrap items-center gap-2">
-                                    <h3 class="truncate text-base font-semibold text-mz-text-primary">{{ $credit->customer_name }}</h3>
-                                    @if ($credit->isSettled())
-                                        <span class="mz-badge mz-badge-approved">Liquidado</span>
-                                    @else
-                                        <span class="mz-badge mz-badge-pending">Pendiente</span>
+                            <div class="flex min-w-0 items-start gap-3">
+                                <input type="checkbox" name="credit_ids[]" value="{{ $credit->id }}" form="credit-delete-form" class="mz-checkbox mt-1" data-credit-select aria-label="Seleccionar cuenta de {{ $credit->customer_name }}">
+                                <div class="min-w-0">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <h3 class="truncate text-base font-semibold text-mz-text-primary">{{ $credit->customer_name }}</h3>
+                                        @if ($credit->isSettled())
+                                            <span class="mz-badge mz-badge-approved">Liquidado</span>
+                                        @else
+                                            <span class="mz-badge mz-badge-pending">Pendiente</span>
+                                        @endif
+                                    </div>
+                                    @if ($credit->customer_phone)
+                                        <p class="mt-1 text-xs text-mz-text-muted">{{ $credit->customer_phone }}</p>
                                     @endif
+                                    <p class="mt-2 whitespace-pre-line text-sm text-mz-text-secondary">{{ $credit->description }}</p>
                                 </div>
-                                @if ($credit->customer_phone)
-                                    <p class="mt-1 text-xs text-mz-text-muted">{{ $credit->customer_phone }}</p>
-                                @endif
-                                <p class="mt-2 whitespace-pre-line text-sm text-mz-text-secondary">{{ $credit->description }}</p>
                             </div>
 
                             @if (! $credit->isSettled())
@@ -288,6 +300,8 @@
             const productResults = document.getElementById('product-results');
             const description = document.getElementById('description');
             const totalInput = document.getElementById('total_amount');
+            const deleteForm = document.querySelector('[data-delete-form]');
+            const deleteLabel = deleteForm ? deleteForm.querySelector('[data-delete-label]') : null;
             let balanceDecimal = '0.00';
             let filterTimer = null;
             let productTimer = null;
@@ -419,11 +433,36 @@
                             const parsed = new DOMParser().parseFromString(html, 'text/html');
                             const next = parsed.getElementById('credit-list');
                             if (next) creditList.replaceWith(next);
+                            updateDeleteButton();
                             window.history.replaceState(null, '', filterForm.action + (params.toString() ? '?' + params.toString() : ''));
                         } catch (error) {
                             // El filtro normal del formulario sigue disponible.
                         }
                     }, 300);
+                });
+            }
+
+            function updateDeleteButton() {
+                if (! deleteForm) return;
+                const selected = document.querySelectorAll('[data-credit-select]:checked').length;
+                if (deleteLabel) {
+                    deleteLabel.textContent = selected > 0 ? 'Eliminar seleccionados (' + selected + ')' : 'Eliminar seleccionados';
+                }
+                deleteForm.classList.toggle('hidden', selected === 0);
+            }
+
+            document.addEventListener('change', function (event) {
+                if (event.target.closest && event.target.closest('[data-credit-select]')) {
+                    updateDeleteButton();
+                }
+            });
+
+            if (deleteForm) {
+                deleteForm.addEventListener('submit', function (event) {
+                    const selected = document.querySelectorAll('[data-credit-select]:checked').length;
+                    if (selected === 0 || ! window.confirm('¿Eliminar ' + selected + ' cuenta(s) seleccionada(s)? Esta acción no se puede deshacer.')) {
+                        event.preventDefault();
+                    }
                 });
             }
 

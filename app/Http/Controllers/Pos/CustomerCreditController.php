@@ -7,11 +7,13 @@ use App\Http\Requests\Pos\StoreCreditPaymentRequest;
 use App\Http\Requests\Pos\StoreCustomerCreditRequest;
 use App\Models\CustomerCredit;
 use App\Models\Product;
+use App\Services\AuditLogService;
 use App\Services\CustomerCreditService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class CustomerCreditController extends Controller
 {
@@ -112,5 +114,56 @@ class CustomerCreditController extends Controller
         return redirect()
             ->route('pos.abonos.index')
             ->with('status', "Abono registrado para {$customerCredit->customer_name}.");
+    }
+
+    public function destroySelected(Request $request, AuditLogService $audit): RedirectResponse
+    {
+        $ids = collect($request->input('credit_ids', []))
+            ->filter(fn ($id): bool => is_numeric($id))
+            ->map(fn ($id): int => (int) $id)
+            ->unique();
+
+        if ($ids->isEmpty()) {
+            return redirect()->route('pos.abonos.index')->with('status', 'Selecciona al menos una cuenta para eliminar.');
+        }
+
+        $deleted = 0;
+        $skipped = 0;
+
+        DB::transaction(function () use ($ids, $audit, &$deleted, &$skipped): void {
+            foreach ($ids as $id) {
+                $credit = CustomerCredit::query()->lockForUpdate()->find($id);
+
+                if (! $credit) {
+                    continue;
+                }
+
+                // Solo se borran cuentas sin historial monetario ni venta asociada.
+                if ($credit->sale_id !== null || $credit->payments()->exists()) {
+                    $skipped++;
+
+                    continue;
+                }
+
+                $audit->log([
+                    'action' => 'eliminar_credito',
+                    'entity_type' => 'customer_credit',
+                    'entity_id' => $credit->id,
+                    'before' => $credit->only(['customer_name', 'customer_phone', 'description', 'total_cents', 'balance_cents', 'status', 'idempotency_key']),
+                    'after' => null,
+                ]);
+
+                $credit->delete();
+                $deleted++;
+            }
+        });
+
+        $message = "Cuentas eliminadas: {$deleted}.";
+
+        if ($skipped > 0) {
+            $message .= " Omitidas: {$skipped} (tienen abonos registrados o una venta asociada).";
+        }
+
+        return redirect()->route('pos.abonos.index')->with('status', $message);
     }
 }
