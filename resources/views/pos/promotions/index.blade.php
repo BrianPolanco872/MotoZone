@@ -11,10 +11,19 @@
         </div>
         <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <a href="{{ route('pos.index') }}" class="x-button x-button-secondary size-sm justify-center">Volver al punto de venta</a>
-            <div class="grid grid-cols-3 gap-2 sm:flex sm:items-center">
-                <a href="{{ route('admin.products.create', ['from' => 'promociones']) }}" class="x-button x-button-primary size-sm justify-center">Nuevo</a>
-                <button type="button" class="x-button size-sm justify-center bg-blue-600 text-white hover:bg-blue-700 focus:ring-blue-600" data-product-action="edit">Modificar</button>
-                <button type="button" class="x-button size-sm justify-center bg-red-600 text-white hover:bg-red-700 focus:ring-red-600" data-product-action="delete">Eliminar</button>
+            <div class="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
+                <a href="{{ route('admin.products.create', ['from' => 'promociones']) }}" class="x-button x-button-primary size-sm inline-flex items-center justify-center gap-2 whitespace-nowrap">
+                    <x-icon name="plus" class="size-4" />
+                    Nuevo producto
+                </a>
+                <button type="button" class="x-button size-sm inline-flex items-center justify-center gap-2 whitespace-nowrap bg-blue-600 text-white hover:bg-blue-700 focus:ring-blue-600" data-product-action="edit">
+                    <x-icon name="pencil" class="size-4" />
+                    Editar producto
+                </button>
+                <button type="button" class="x-button size-sm inline-flex items-center justify-center gap-2 whitespace-nowrap bg-red-600 text-white hover:bg-red-700 focus:ring-red-600" data-product-action="delete">
+                    <x-icon name="trash" class="size-4" />
+                    Eliminar producto
+                </button>
             </div>
         </div>
     </div>

@@ -97,7 +97,7 @@
                 </div>
 
                 {{-- Resultados desplegables de búsqueda --}}
-                <div id="pos-results" class="pos-scrollbar absolute inset-x-0 top-full mt-2 hidden max-h-[50dvh] overflow-auto rounded-xl border border-mz-border-light bg-mz-bg-surface shadow-xl pos-night:shadow-black/60"></div>
+                <div id="pos-results" class="pos-scrollbar absolute inset-x-0 top-full mt-2 hidden max-h-[50dvh] overflow-x-auto overflow-y-auto rounded-xl border border-mz-border-light bg-mz-bg-surface shadow-xl pos-night:shadow-black/60"></div>
             </section>
 
             {{-- Banner venta pendiente --}}
@@ -844,6 +844,8 @@
                 'ticket' => route('pos.sales.ticket', ['sale' => '__SALE__']),
                 'ticketData' => route('pos.sales.ticketData', ['sale' => '__SALE__']),
                 'reopen_my_day' => route('pos.cuts.reopen-my-day'),
+                'productEdit' => route('admin.products.edit', ['product' => '__PRODUCT__']),
+                'productIndex' => route('admin.products.index'),
             ],
             'permissions' => $permissions,
             'lastSale' => $lastSale,

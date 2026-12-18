@@ -64,6 +64,7 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
     const creditQueries = [];
     const confirmations = [];
     const printRequests = [];
+    const navigations = [];
     const timers = new Set();
     const element = (tagName = 'DIV') => {
         const listeners = new Map();
@@ -86,6 +87,7 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
                 event.type ??= type;
                 event.target ??= this;
                 event.preventDefault ??= () => { event.defaultPrevented = true; };
+                event.stopPropagation ??= () => { event.propagationStopped = true; };
                 for (const callback of listeners.get(type) || []) {
                     await callback(event);
                 }
@@ -100,8 +102,10 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
             closest(selector) {
                 if (selector === '[data-action]' && this.dataset.action) return this;
                 if (selector === '[data-action="remove"]' && this.dataset.action === 'remove') return this;
+                if (selector === '[data-row-action]' && this.dataset.rowAction) return this;
                 if (selector === '[data-product-id]' && this.dataset.productId) return this;
                 if (selector === '[data-cart-row]' && this.dataset.cartRow !== undefined) return this;
+                if (selector === 'button, a' && ['BUTTON', 'A'].includes(this.tagName)) return this;
                 if (selector === 'input, button, select, textarea' && ['INPUT', 'BUTTON', 'SELECT', 'TEXTAREA'].includes(this.tagName)) return this;
                 if (selector === '[data-search-more]' && 'searchMore' in this.dataset) return this;
                 if (selector === '[data-day-sale]' && this.dataset.daySale) return this;
@@ -274,17 +278,24 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
     get('pos-config').textContent = JSON.stringify({
         permissions: { wholesale: true, discount: true, price_edit: true, tickets_own: canPrint }, csrf: 'test', lastSale,
          routes: { search: '/search', store: '/store', show: '/sale/__SALE__', charge: '/sale/__SALE__/charge', pending: '/pending',
-            creditCustomers: '/credit-customers', dayList: '/day-sales', ticket: '/ticket/__SALE__', ticketData: ticket ? '/ticket-data/__SALE__' : undefined },
+            creditCustomers: '/credit-customers', dayList: '/day-sales', ticket: '/ticket/__SALE__', ticketData: ticket ? '/ticket-data/__SALE__' : undefined,
+            productEdit: '/admin/productos/__PRODUCT__/editar', productIndex: '/admin/productos' },
     });
+    const window = {
+        location: {
+            search: pending ? '?pending=41' : '',
+            get href() { return navigations[navigations.length - 1] ?? ''; },
+            set href(url) { navigations.push(url); },
+            assign() { assert.fail('Printing must not navigate the POS'); },
+        },
+        confirm: (message) => { confirmations.push(message); return confirm; },
+        open() { assert.fail('Printing must not open another window'); },
+    };
     vm.runInNewContext(source, {
         document, numeral, URLSearchParams, printTicketFrame: (request) => printRequests.push(request),
         setTimeout: (callback) => { timers.add(callback); return callback; },
         clearTimeout: (callback) => timers.delete(callback),
-        window: {
-            location: { search: pending ? '?pending=41' : '', assign() { assert.fail('Printing must not navigate the POS'); } },
-            confirm: (message) => { confirmations.push(message); return confirm; },
-            open() { assert.fail('Printing must not open another window'); },
-        },
+        window,
         fetch: async (url, options) => {
             if (options?.method === 'POST') {
                 requests.push({ url, payload: JSON.parse(options.body) });
@@ -313,7 +324,7 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
     }, { filename: 'resources/js/pos/pos.js' });
     await setImmediate();
     return {
-        get, requests, creditQueries, confirmations, printRequests, document, element, exact, frequentButtons, moreButton, resultStatus,
+        get, requests, creditQueries, confirmations, printRequests, navigations, window, document, element, exact, frequentButtons, moreButton, resultStatus,
         paymentMethodButtons,
         paymentMethodButton(method) {
             return paymentMethodButtons.find((button) => button.dataset.paymentMethod === method);
@@ -1071,24 +1082,24 @@ test('bulk modal allows exceeding displayed availability; stock is checked when 
     assert.equal(ui.get('pos-total').textContent, '$70.50');
 });
 
-test('search renders product metadata without an action column and hides empty store 2', async () => {
+test('search renders product metadata with an actions column and hides empty store 2', async () => {
     const product = { id: 12, name: 'Aceite <4T>', barcode: 'MOT-001', price: 380, wholesale_price: 350, sale_mode: 'unit', category_name: 'Motor & fluidos', image_url: '/storage/motul.jpg', stock: 14, track_inventory: true, warehouse_stock: '0.000', store_2_stock: null };
     const ui = await pos({ products: [product] });
     await ui.results();
     const html = ui.get('pos-results').innerHTML;
     const headings = (markup) => [...markup.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map((match) => match[1]);
-    const columns = ['Foto', 'Código', 'Producto', 'Categoría', 'Precio unitario', 'Existencia en tienda', 'Existencia en bodega'];
+    const columns = ['Foto', 'Código', 'Producto', 'Categoría', 'Precio unitario', 'Existencia en tienda', 'Existencia en bodega', 'Acciones'];
     assert.deepEqual(headings(html), columns);
     assert.match(html, /Aceite &lt;4T&gt;/);
     assert.match(html, /Motor &amp; fluidos/);
     assert.match(html, /src="\/storage\/motul\.jpg"/);
     assert.match(html, />14<\/td>/);
     assert.match(html, />0<\/td>/);
-    assert.doesNotMatch(html, /Acción|Cantidad|Importe|Tienda 2|<input/);
+    assert.doesNotMatch(html, /Cantidad|Importe|Tienda 2|<input/);
     assert.equal(ui.get('pos-cart-body').children.length, 0);
     product.store_2_stock = '0.000';
     await ui.results();
-    assert.deepEqual(headings(ui.get('pos-results').innerHTML), [...columns, 'Existencia Tienda 2']);
+    assert.deepEqual(headings(ui.get('pos-results').innerHTML), [...columns.slice(0, -1), 'Existencia Tienda 2', 'Acciones']);
     product.store_2_stock = null;
     product.warehouse_stock = null;
     await ui.results();
@@ -1853,4 +1864,121 @@ test('promotion applies to fractional bulk quantity range and manual price overr
     await ui.get('pos-cart-body').emit('change', { target: price });
     assert.equal(ui.get('pos-total').textContent, '$110.00');
     assert.doesNotMatch(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+});
+
+test('each search row has icon-only edit and delete actions that do not add the product to the cart', async () => {
+    const product = {
+        id: 7, name: 'Aceite 10W40', barcode: 'ACE-001', sku: 'SKU-7', price: 100,
+        wholesale_price: null, tax_rate: 0, track_inventory: false, sale_mode: 'unit',
+    };
+    const ui = await pos({ products: [product] });
+    await ui.results('aceite');
+
+    const box = ui.get('pos-results');
+    assert.doesNotMatch(box.innerHTML, /data-search-action/);
+    assert.match(box.innerHTML, /<th[^>]*>Acciones<\/th>/);
+    assert.match(box.innerHTML, /data-row-action="edit" data-product="7" title="Modificar producto" aria-label="Modificar producto"/);
+    assert.match(box.innerHTML, /data-row-action="delete" data-product="7" title="Eliminar producto" aria-label="Eliminar producto"/);
+    assert.match(box.innerHTML, /bg-blue-600 text-white[^"]*hover:bg-blue-700/);
+    assert.match(box.innerHTML, /bg-red-600 text-white[^"]*hover:bg-red-700/);
+    assert.match(box.innerHTML, /M16\.862 4\.487/);
+
+    const edit = ui.element('BUTTON');
+    edit.dataset = { rowAction: 'edit', product: '7' };
+    const editEvent = await box.emit('click', { target: edit });
+    assert.equal(editEvent.propagationStopped, true);
+    assert.deepEqual(ui.navigations, ['/admin/productos/7/editar?from=pos']);
+    assert.equal(ui.get('pos-cart-body').children.length, 0);
+
+    const remove = ui.element('BUTTON');
+    remove.dataset = { rowAction: 'delete', product: '7' };
+    const removeEvent = await box.emit('click', { target: remove });
+    assert.equal(removeEvent.propagationStopped, true);
+    assert.deepEqual(ui.navigations, [
+        '/admin/productos/7/editar?from=pos',
+        '/admin/productos?search=ACE-001&from=pos',
+    ]);
+    assert.equal(ui.get('pos-cart-body').children.length, 0);
+});
+
+test('Minus subtracts one from the selected cart row, removes at zero, and is blocked in inputs or dialogs', async () => {
+    const product = {
+        id: 7, name: 'Aceite', price: 100, wholesale_price: null, tax_rate: 0, track_inventory: false, sale_mode: 'unit',
+        promotions: [{ name: 'Pareja', min_qty: 2, max_qty: 4, unit_price: 70 }],
+    };
+    const ui = await pos({ products: [product] });
+    await ui.scan();
+    await ui.scan();
+    assert.equal(ui.get('pos-total').textContent, '$140.00');
+
+    await ui.selectCartRow(0);
+    await ui.key('Minus');
+    assert.equal(ui.get('pos-cart-body').children.length, 1);
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /value="1"/);
+    assert.equal(ui.get('pos-total').textContent, '$100.00');
+    assert.doesNotMatch(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+
+    await ui.editQuantity(3);
+    await ui.selectCartRow(0);
+    await ui.key('NumpadSubtract');
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /value="2"/);
+    assert.equal(ui.get('pos-total').textContent, '$140.00');
+
+    const blocked = await ui.key('Minus', ui.element('INPUT'));
+    assert.equal(blocked.defaultPrevented, undefined);
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /value="2"/);
+
+    ui.get('payment-dialog').showModal();
+    const dialogBlocked = await ui.key('Minus');
+    assert.equal(dialogBlocked.defaultPrevented, undefined);
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /value="2"/);
+    ui.get('payment-dialog').close();
+
+    await ui.selectCartRow(0);
+    await ui.key('Minus');
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /value="1"/);
+    await ui.selectCartRow(0);
+    await ui.key('Minus');
+    assert.equal(ui.get('pos-cart-body').children.length, 0);
+    assert.equal(ui.get('pos-total').textContent, '$0.00');
+});
+
+test('Enter removes the selected cart row only without open search or search text and keeps the scanner working', async () => {
+    const catalog = [
+        { id: 7, name: 'Aceite', price: 100, wholesale_price: null, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+        { id: 8, name: 'Filtro', price: 50, wholesale_price: null, tax_rate: 0, track_inventory: false, sale_mode: 'unit' },
+    ];
+    const ui = await pos({ products: catalog });
+    await ui.scan();
+    await ui.results('filtro');
+    const searchRows = ui.get('pos-results').querySelectorAll('tbody tr[data-product-id]');
+    await ui.get('pos-results').emit('click', { target: searchRows[1] });
+    assert.equal(ui.get('pos-cart-body').children.length, 2);
+
+    await ui.selectCartRow(0);
+    ui.get('pos-search').value = '750123';
+    await ui.get('pos-search').emit('keydown', { key: 'Enter' });
+    assert.equal(ui.get('pos-cart-body').children.length, 2);
+
+    await ui.results('filtro');
+    await ui.key('Enter');
+    assert.equal(ui.get('pos-cart-body').children.length, 2);
+    ui.document.emit('click', { target: ui.element() });
+    ui.get('pos-search').value = '';
+
+    const selectedRow = ui.get('pos-cart-body').children[0];
+    const event = await ui.get('pos-cart-body').emit('keydown', { key: 'Enter', target: selectedRow });
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(ui.get('pos-cart-body').children.length, 1);
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /Filtro/);
+    assert.equal(ui.get('pos-total').textContent, '$50.00');
+
+    await ui.selectCartRow(0);
+    await ui.results('filtro');
+    ui.get('pos-search').value = '';
+    ui.get('pos-results').classList.add('hidden');
+    const searchEnter = await ui.get('pos-search').emit('keydown', { key: 'Enter' });
+    assert.equal(searchEnter.defaultPrevented, true);
+    assert.equal(ui.get('pos-cart-body').children.length, 0);
+    assert.equal(ui.get('pos-total').textContent, '$0.00');
 });

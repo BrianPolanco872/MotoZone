@@ -720,6 +720,39 @@ if (configElement) {
         syncCartSelection();
     };
 
+    const removeCartItem = (index) => {
+        if (pendingSaleId !== null || !items[index]) {
+            return;
+        }
+
+        if (selectedCartIndex !== null && selectedCartIndex >= index) {
+            selectedCartIndex = null;
+        }
+
+        items.splice(index, 1);
+        renderCart();
+    };
+
+    const decrementCartItem = () => {
+        const index = selectedCartIndex;
+        const item = items[index];
+
+        if (!item || pendingSaleId !== null) {
+            return;
+        }
+
+        const quantity = Math.round(((Number(item.quantity) || 0) - 1) * 1000) / 1000;
+
+        if (quantity <= 0) {
+            removeCartItem(index);
+            return;
+        }
+
+        item.quantity = quantity;
+        syncItemPrice(item);
+        renderCart();
+    };
+
     const renderCart = () => {
         cartBody.innerHTML = '';
         cartTable.classList.toggle('h-full', items.length === 0);
@@ -1153,8 +1186,24 @@ if (configElement) {
     };
 
     const hasStockValue = (value) => value != null && value !== '';
-    const store2Heading = '<th scope="col" class="p-4 text-right">Existencia Tienda 2</th>';
-    const store2Cell = (value) => `<td class="min-w-32 whitespace-nowrap p-4 align-middle text-right text-mz-text-secondary">${hasStockValue(value) ? formatQuantity(value) : ''}</td>`;
+    const store2Heading = '<th scope="col" class="hidden p-2 text-right sm:p-3 xl:table-cell">Existencia Tienda 2</th>';
+    const store2Cell = (value) => `<td class="hidden min-w-24 whitespace-nowrap p-2 align-middle text-right text-mz-text-secondary sm:p-3 xl:table-cell">${hasStockValue(value) ? formatQuantity(value) : ''}</td>`;
+    const pencilIconPath = 'M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10';
+    const trashIconPath = 'M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.2v.917m7.5 0a48.667 48.667 0 00-7.5 0';
+
+    const runProductAction = (action, productId) => {
+        const product = productCache.get(productId);
+
+        if (action === 'edit') {
+            window.location.href = `${config.routes.productEdit.replace('__PRODUCT__', productId)}?from=pos`;
+            return;
+        }
+
+        if (action === 'delete' && product) {
+            const term = product.barcode || product.barcode2 || product.sku || product.name || '';
+            window.location.href = `${config.routes.productIndex}?${new URLSearchParams({ search: term, from: 'pos' })}`;
+        }
+    };
 
     const searchResultRow = (product, showStore2) => {
         const id = Number(product.id);
@@ -1162,14 +1211,24 @@ if (configElement) {
         const stock = stockFor(product);
 
         return `<tr data-product-id="${id}" tabindex="0" aria-label="Agregar ${escapeHtml(product.name)} al ticket" class="cursor-pointer hover:bg-mz-accent-primary/5 focus-visible:outline-2 focus-visible:outline-mz-accent-primary">
-            <td class="w-28 p-4 align-middle"><div class="flex size-20 shrink-0 items-center justify-center rounded-lg border border-mz-border-light bg-mz-bg-primary">${product.image_url ? `<img data-product-thumbnail src="${escapeHtml(product.image_url)}" alt="${escapeHtml(product.name)}" class="size-20 rounded-lg object-contain"><span hidden class="text-xs text-mz-text-muted">Sin foto</span>` : '<span class="text-xs text-mz-text-muted">Sin foto</span>'}</div></td>
-            <td class="min-w-40 max-w-52 break-all p-4 align-middle font-mono text-mz-accent-primary">${escapeHtml(product.barcode || product.barcode2 || product.sku || 'S/C')}</td>
-            <td class="min-w-72 max-w-sm whitespace-normal break-words p-4 align-middle font-semibold text-mz-text-primary">${escapeHtml(product.name)}</td>
-            <td class="min-w-44 max-w-56 whitespace-normal break-words p-4 align-middle text-mz-text-secondary">${escapeHtml(product.category_name)}</td>
-            <td data-result-price="${id}" class="min-w-32 whitespace-nowrap p-4 align-middle text-right font-semibold">${formatMoney(price)}</td>
-            <td class="min-w-32 whitespace-nowrap p-4 align-middle text-right ${stock === null ? 'text-mz-text-muted' : stock > 0 ? 'text-mz-success' : 'text-mz-error'}">${stock === null ? 'Sin control' : formatQuantity(stock)}</td>
-            <td class="min-w-32 whitespace-nowrap p-4 align-middle text-right text-mz-text-secondary">${hasStockValue(product.warehouse_stock) ? formatQuantity(product.warehouse_stock) : '-'}</td>
+            <td class="hidden w-28 p-2 align-middle sm:p-3 md:table-cell"><div class="flex size-20 shrink-0 items-center justify-center rounded-lg border border-mz-border-light bg-mz-bg-primary">${product.image_url ? `<img data-product-thumbnail src="${escapeHtml(product.image_url)}" alt="${escapeHtml(product.name)}" class="size-20 rounded-lg object-contain"><span hidden class="text-xs text-mz-text-muted">Sin foto</span>` : '<span class="text-xs text-mz-text-muted">Sin foto</span>'}</div></td>
+            <td class="hidden min-w-32 max-w-48 break-all p-2 align-middle font-mono text-mz-accent-primary sm:p-3 md:table-cell">${escapeHtml(product.barcode || product.barcode2 || product.sku || 'S/C')}</td>
+            <td class="min-w-24 max-w-sm whitespace-normal break-words p-2 align-middle font-semibold text-mz-text-primary sm:p-3 md:min-w-48">${escapeHtml(product.name)}</td>
+            <td class="hidden min-w-32 max-w-56 whitespace-normal break-words p-2 align-middle text-mz-text-secondary sm:p-3 xl:table-cell">${escapeHtml(product.category_name)}</td>
+            <td data-result-price="${id}" class="min-w-16 whitespace-nowrap p-2 align-middle text-right font-semibold sm:p-3 md:min-w-24">${formatMoney(price)}</td>
+            <td class="min-w-16 whitespace-nowrap p-2 align-middle text-right sm:p-3 md:min-w-24 ${stock === null ? 'text-mz-text-muted' : stock > 0 ? 'text-mz-success' : 'text-mz-error'}">${stock === null ? 'Sin control' : formatQuantity(stock)}</td>
+            <td class="hidden min-w-16 whitespace-nowrap p-2 align-middle text-right text-mz-text-secondary sm:p-3 md:table-cell md:min-w-24">${hasStockValue(product.warehouse_stock) ? formatQuantity(product.warehouse_stock) : '-'}</td>
             ${showStore2 ? store2Cell(product.store_2_stock) : ''}
+            <td class="whitespace-nowrap p-2 align-middle text-right sm:p-3">
+                <div class="inline-flex shrink-0 items-center gap-1.5">
+                    <button type="button" data-row-action="edit" data-product="${id}" title="Modificar producto" aria-label="Modificar producto" class="inline-flex size-9 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white transition-colors hover:bg-blue-700 sm:size-8">
+                        <svg class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="${pencilIconPath}"/></svg>
+                    </button>
+                    <button type="button" data-row-action="delete" data-product="${id}" title="Eliminar producto" aria-label="Eliminar producto" class="inline-flex size-9 shrink-0 items-center justify-center rounded-md bg-red-600 text-white transition-colors hover:bg-red-700 sm:size-8">
+                        <svg class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="${trashIconPath}"/></svg>
+                    </button>
+                </div>
+            </td>
         </tr>`;
     };
 
@@ -1186,9 +1245,9 @@ if (configElement) {
         search.showStore2 = products.some((product) => hasStockValue(product.store_2_stock));
         resultsBox.innerHTML = `
             <p class="border-b border-mz-border px-4 py-3 text-xs font-bold uppercase text-mz-accent-primary">Resultados de búsqueda</p>
-            <table class="w-full min-w-[76rem] text-left text-sm leading-relaxed">
+            <table class="w-full min-w-[21rem] text-left text-sm leading-relaxed md:min-w-[51rem] lg:min-w-[48rem] xl:min-w-[60rem]">
                 <thead class="sticky top-0 bg-mz-bg-surface-2 text-[11px] uppercase text-mz-text-muted">
-                    <tr><th scope="col" class="p-4">Foto</th><th scope="col" class="p-4">Código</th><th scope="col" class="p-4">Producto</th><th scope="col" class="p-4">Categoría</th><th scope="col" class="p-4 text-right">Precio unitario</th><th scope="col" class="p-4 text-right">Existencia en tienda</th><th scope="col" class="p-4 text-right">Existencia en bodega</th>${search.showStore2 ? store2Heading : ''}</tr>
+                    <tr><th scope="col" class="hidden p-2 sm:p-3 md:table-cell">Foto</th><th scope="col" class="hidden p-2 sm:p-3 md:table-cell">Código</th><th scope="col" class="p-2 sm:p-3">Producto</th><th scope="col" class="hidden p-2 sm:p-3 xl:table-cell">Categoría</th><th scope="col" class="p-2 text-right sm:p-3">Precio unitario</th><th scope="col" class="p-2 text-right sm:p-3">Existencia en tienda</th><th scope="col" class="hidden p-2 text-right sm:p-3 md:table-cell">Existencia en bodega</th>${search.showStore2 ? store2Heading : ''}<th scope="col" class="p-2 text-right sm:p-3">Acciones</th></tr>
                 </thead>
                 <tbody class="divide-y divide-mz-border-light/40">${products.map((product) => searchResultRow(product, search.showStore2)).join('')}</tbody>
             </table>
@@ -1939,6 +1998,17 @@ if (configElement) {
         if (event.key === 'Enter') {
             event.preventDefault();
 
+            if (
+                searchInput.value.trim() === ''
+                && (!resultsBox || resultsBox.classList.contains('hidden'))
+                && selectedCartIndex !== null
+                && items[selectedCartIndex]
+                && pendingSaleId === null
+            ) {
+                removeCartItem(selectedCartIndex);
+                return;
+            }
+
             if (resultsBox && !resultsBox.classList.contains('hidden') && selectedSearchIndex >= 0) {
                 const rows = getSearchResultRows();
                 const selectedRow = rows[selectedSearchIndex];
@@ -1986,6 +2056,14 @@ if (configElement) {
     });
 
     resultsBox?.addEventListener('click', (event) => {
+        const actionButton = event.target.closest?.('[data-row-action]');
+
+        if (actionButton) {
+            event.stopPropagation();
+            runProductAction(actionButton.dataset.rowAction, Number(actionButton.dataset.product));
+            return;
+        }
+
         if (event.target.closest('[data-search-more]')) return loadMoreSearchResults(true);
 
         const row = event.target.closest('[data-product-id]');
@@ -2022,6 +2100,7 @@ if (configElement) {
         }
 
         if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (event.target.closest?.('[data-row-action]')) return;
         const row = event.target.closest('[data-product-id]');
         if (!row) return;
         event.preventDefault();
@@ -2160,12 +2239,7 @@ if (configElement) {
             return;
         }
 
-        if (selectedCartIndex !== null && selectedCartIndex >= Number(button.dataset.index)) {
-            selectedCartIndex = null;
-        }
-
-        items.splice(Number(button.dataset.index), 1);
-        renderCart();
+        removeCartItem(Number(button.dataset.index));
     });
 
     cartBody?.addEventListener('keydown', (event) => {
@@ -2177,7 +2251,16 @@ if (configElement) {
 
         if (row && !event.target.closest('input, button, select, textarea')) {
             event.preventDefault();
-            selectCartItem(Number(row.dataset.cartRow));
+            const index = Number(row.dataset.cartRow);
+            const searchEmpty = (searchInput?.value ?? '').trim() === '';
+            const noSearchOpen = !resultsBox || resultsBox.classList.contains('hidden');
+
+            if (event.key === 'Enter' && index === selectedCartIndex && noSearchOpen && searchEmpty && pendingSaleId === null) {
+                removeCartItem(index);
+                return;
+            }
+
+            selectCartItem(index);
         }
     });
 
@@ -2684,8 +2767,29 @@ if (configElement) {
             && (!editing || event.target === searchInput);
         // El buscador mantiene los atajos de función del flujo de escáner, nunca Delete/Escape.
         const scannerShortcut = event.target === searchInput && ['F12', 'F6', 'F7', 'F8', 'F11'].includes(event.key);
+        const isMinus = event.key === 'Minus' || event.key === 'NumpadSubtract';
+        const searchEmpty = (searchInput?.value ?? '').trim() === '';
+        const noSearchOpen = !resultsBox || resultsBox.classList.contains('hidden');
+        const hasCartSelection = selectedCartIndex !== null && Boolean(items[selectedCartIndex]) && pendingSaleId === null;
+        const cartShortcut = hasCartSelection
+            && noSearchOpen
+            && (isMinus || event.key === 'Enter')
+            && (!editing || (event.target === searchInput && searchEmpty))
+            && !(event.key === 'Enter' && event.target?.closest?.('button, a'));
 
-        if (editing && !scannerShortcut && !isCartArrow) {
+        if (editing && !scannerShortcut && !isCartArrow && !cartShortcut) {
+            return;
+        }
+
+        if (cartShortcut) {
+            event.preventDefault();
+
+            if (isMinus) {
+                decrementCartItem();
+            } else {
+                removeCartItem(selectedCartIndex);
+            }
+
             return;
         }
 

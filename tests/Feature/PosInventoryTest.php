@@ -312,6 +312,10 @@ class PosInventoryTest extends TestCase
             ->assertSee('Volver a Promociones')
             ->assertSee(route('pos.promotions.index'), false);
 
+        $this->actingAs($user)->get(route('admin.products.create', ['from' => 'pos']))
+            ->assertOk()
+            ->assertSee('Volver al punto de venta');
+
         $this->actingAs($user)->get(route('admin.products.create'))
             ->assertOk()
             ->assertDontSee('Volver a Inventario')

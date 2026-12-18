@@ -2,6 +2,7 @@
     $originBack = match (request('from')) {
         'promociones' => ['label' => '← Volver a Promociones', 'url' => route('pos.promotions.index')],
         'inventario' => ['label' => '← Volver a Inventario', 'url' => route('pos.inventario.index')],
+        'pos' => ['label' => '← Volver al punto de venta', 'url' => route('pos.index')],
         default => null,
     };
 @endphp
