@@ -14,6 +14,8 @@ use App\Http\Controllers\Pos\BitacoraController as PosBitacoraController;
 use App\Http\Controllers\Pos\CashMovementController as PosCashMovementController;
 use App\Http\Controllers\Pos\CustomerCreditController as PosCustomerCreditController;
 use App\Http\Controllers\Pos\DailyCutController as PosDailyCutController;
+use App\Http\Controllers\Pos\InventoryController as PosInventoryController;
+use App\Http\Controllers\Pos\PromotionController as PosPromotionController;
 use App\Http\Controllers\Pos\SaleController as PosSaleController;
 use App\Http\Controllers\Pos\SaleReturnController as PosSaleReturnController;
 use App\Http\Controllers\Pos\TicketSettingsController;
@@ -39,6 +41,16 @@ Route::middleware(['auth', 'active', 'permission:pos.access'])->prefix('pos')->n
     Route::get('/', [PosController::class, 'index'])->name('index');
     Route::get('/productos/buscar', [PosController::class, 'search'])->name('products.search');
     Route::get('/productos/frecuentes', [PosController::class, 'frequent'])->name('products.frequent');
+
+    Route::get('/promociones', [PosPromotionController::class, 'index'])->name('promotions.index');
+    Route::get('/promociones/productos', [PosPromotionController::class, 'products'])->name('promotions.products');
+    Route::post('/promociones', [PosPromotionController::class, 'store'])->name('promotions.store');
+    Route::post('/promociones/{promotion}/toggle', [PosPromotionController::class, 'toggle'])->name('promotions.toggle');
+    Route::delete('/promociones/{promotion}', [PosPromotionController::class, 'destroy'])->name('promotions.destroy');
+
+    Route::get('/inventario', [PosInventoryController::class, 'index'])->name('inventario.index');
+    Route::post('/inventario/escanear', [PosInventoryController::class, 'scan'])->name('inventario.scan');
+    Route::get('/inventario/bajos', [PosInventoryController::class, 'low'])->name('inventario.low');
 
     Route::middleware('role:admin')->group(function () {
         Route::get('/tickets', [TicketSettingsController::class, 'edit'])->name('tickets.edit');
@@ -182,13 +194,16 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'active'])->group(fu
         ->middleware('role:admin')
         ->name('profile.employees.update');
 
-    Route::middleware('permission:admin.products.manage')->group(function () {
+    Route::middleware('permission:pos.access|admin.products.manage')->group(function () {
         Route::get('/productos', [AdminProductController::class, 'index'])->name('products.index');
         Route::get('/productos/crear', [AdminProductController::class, 'create'])->name('products.create');
         Route::get('/productos/componentes/buscar', [AdminProductController::class, 'components'])->name('products.components');
         Route::post('/productos', [AdminProductController::class, 'store'])->name('products.store');
         Route::get('/productos/{product}/editar', [AdminProductController::class, 'edit'])->name('products.edit');
         Route::put('/productos/{product}', [AdminProductController::class, 'update'])->name('products.update');
+    });
+
+    Route::middleware('permission:admin.products.manage')->group(function () {
         Route::delete('/productos/{product}', [AdminProductController::class, 'destroy'])->name('products.destroy');
         Route::post('/productos/aplicar-precios', [AdminProductController::class, 'massUpdate'])->name('products.massUpdate');
         Route::post('/productos/limpiar-inventario', [AdminProductController::class, 'clearInventory'])->name('products.clearInventory');

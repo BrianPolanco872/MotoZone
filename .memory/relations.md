@@ -368,3 +368,12 @@ plan-pos-pagos-mixtos-01 -> se_apoya_en -> plan-cartera-abonos-metodos-corte-01
 plan-pos-pagos-mixtos-01 -> se_apoya_en -> plan-ventas-navidad-separadas-01
 plan-pos-pagos-mixtos-01 -> implementado_por -> fix-pos-pagos-mixtos-01
 fix-pos-pagos-mixtos-01 -> implementa_feature -> feature-pos-pagos-mixtos-01
+plan-pos-modal-cobro-dos-columnas-01 -> implementa_feature -> feature-pos-modal-cobro-dos-columnas-01
+plan-pos-modal-cobro-dos-columnas-01 -> implementado_por -> fix-pos-modal-cobro-dos-columnas-01
+fix-pos-modal-cobro-dos-columnas-01 -> implementa_feature -> feature-pos-modal-cobro-dos-columnas-01
+plan-pos-promociones-cantidad-01 -> implementado_por -> fix-pos-promociones-cantidad-01
+fix-pos-promociones-cantidad-01 -> implementa_feature -> feature-pos-promociones-cantidad-01
+plan-pos-promociones-cantidad-01 -> implementa_feature -> feature-pos-promociones-cantidad-01
+plan-pos-inventario-01 -> implementado_por -> fix-pos-inventario-01
+fix-pos-inventario-01 -> implementa_feature -> feature-pos-inventario-01
+plan-pos-inventario-01 -> implementa_feature -> feature-pos-inventario-01

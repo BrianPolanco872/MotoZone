@@ -20,6 +20,7 @@ class ChargePendingSaleRequest extends MixedPaymentRequest
         return [
             'amount_paid' => ['nullable', 'numeric', 'min:0'],
             'payment_method' => ['nullable', 'string', 'in:cash,card,transfer,mixed'],
+            'notes' => ['nullable', 'string', 'max:500'],
             ...$this->mixedPaymentRules(true),
         ];
     }

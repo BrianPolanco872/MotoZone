@@ -1,6 +1,8 @@
 import './admin/product-form';
 import './admin/products-index';
 import './pos/pos';
+import './pos/promotions';
+import './pos/inventory';
 import './home-editor';
 import './carousel';
 import './home-categories';

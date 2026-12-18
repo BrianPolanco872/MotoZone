@@ -422,11 +422,15 @@ class ProductController extends Controller
         ];
     }
 
-    public function create(): View
+    public function create(Request $request): View
     {
+        $product = new Product([
+            'barcode' => trim((string) $request->query('barcode', '')),
+        ]);
+
         return view('admin.products.create', [
-            'product' => new Product,
-            'kitRows' => $this->kitRows(new Product),
+            'product' => $product,
+            'kitRows' => $this->kitRows($product),
             'categories' => $this->categoryNames(),
         ]);
     }

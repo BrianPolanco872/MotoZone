@@ -3,7 +3,7 @@
     $isPos = request()->routeIs('pos.index');
     $usesPosTheme = $isPos || request()->routeIs(
         'pos.cuts.index', 'pos.cuts.mine', 'pos.cuts.history',
-        'pos.cash.index', 'pos.abonos.index', 'pos.tickets.edit', 'pos.bitacora.index',
+        'pos.cash.index', 'pos.abonos.index', 'pos.promotions.index', 'pos.inventario.*', 'pos.tickets.edit', 'pos.bitacora.index',
         'admin.users.index', 'admin.users.create', 'admin.users.edit',
         'admin.profile.edit',
         'admin.products.index', 'admin.products.create', 'admin.products.edit',
@@ -208,14 +208,23 @@
                     </div>
 
                     <div @class(['flex items-center gap-2', 'flex-wrap' => $usesPosTheme, 'ml-auto' => ! $usesPosTheme])>
-                        <a href="{{ route('home') }}" @class([
-                            'h-9 items-center gap-2 border border-mz-border-light px-3 text-mz-text-secondary transition-colors hover:bg-mz-bg-surface-2 sm:inline-flex',
-                            'inline-flex rounded-lg text-xs font-semibold' => $isPos,
-                            'hidden rounded-md text-sm font-medium' => ! $isPos,
-                        ]) @if ($isPos) aria-label="Ver tienda" @endif>
-                            <x-icon name="store" class="size-4" />
-                            <span @class(['hidden sm:inline' => $isPos])>Ver tienda</span>
-                        </a>
+                        @if (! $isPos)
+                            <a href="{{ route('home') }}" class="hidden h-9 items-center gap-2 rounded-md border border-mz-border-light px-3 text-sm font-medium text-mz-text-secondary transition-colors hover:bg-mz-bg-surface-2 sm:inline-flex">
+                                <x-icon name="store" class="size-4" />
+                                <span>Ver tienda</span>
+                            </a>
+                        @endif
+
+                        @if ($isPos)
+                            <a href="{{ route('pos.promotions.index') }}" class="inline-flex h-9 items-center gap-2 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-indigo-700" aria-label="Productos">
+                                <x-icon name="tag" class="size-4" />
+                                <span class="hidden sm:inline">Productos</span>
+                            </a>
+                            <a href="{{ route('pos.inventario.index') }}" class="inline-flex h-9 items-center gap-2 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-700" aria-label="Inventario">
+                                <x-icon name="inventory" class="size-4" />
+                                <span class="hidden sm:inline">Inventario</span>
+                            </a>
+                        @endif
 
                         @include('admin.partials.presence')
 
@@ -280,10 +289,12 @@
                                         </a>
                                     @endif
                                 @endforeach
-                                <a href="{{ route('home') }}" class="mt-2 flex items-center gap-3 border-t border-mz-border-light px-3 pt-3 pb-1 text-sm font-medium text-mz-text-secondary hover:text-mz-accent-primary">
-                                    <x-icon name="store" class="size-4 text-mz-text-muted" />
-                                    Ver tienda
-                                </a>
+                                @if (! $isPos)
+                                    <a href="{{ route('home') }}" class="mt-2 flex items-center gap-3 border-t border-mz-border-light px-3 pt-3 pb-1 text-sm font-medium text-mz-text-secondary hover:text-mz-accent-primary">
+                                        <x-icon name="store" class="size-4 text-mz-text-muted" />
+                                        Ver tienda
+                                    </a>
+                                @endif
                                 <form action="{{ route('logout') }}" method="POST" class="border-t border-mz-border-light pt-1">
                                     @csrf
                                     <button type="submit" class="x-button x-button-ghost w-full text-sm">

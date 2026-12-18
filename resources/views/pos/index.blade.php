@@ -229,7 +229,7 @@
     </dialog>
 
     <!-- MODAL DE COBRO (Payment Dialog) -->
-    <dialog id="payment-dialog" aria-labelledby="payment-title" class="w-full max-w-lg max-h-[calc(100dvh-2rem)] rounded-2xl border border-mz-border-light bg-mz-bg-surface shadow-2xl shadow-black/95 p-0 overflow-y-auto" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); box-sizing: border-box;">
+    <dialog id="payment-dialog" aria-labelledby="payment-title" class="w-full max-w-4xl max-h-[calc(100dvh-2rem)] flex-col open:flex rounded-2xl border border-mz-border-light bg-mz-bg-surface shadow-2xl shadow-black/95 p-0 overflow-hidden" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); box-sizing: border-box;">
         <!-- Header del Modal -->
         <div class="border-b border-mz-border-light px-6 py-4.5 bg-mz-bg-surface-2/40 flex items-center justify-between">
             <div class="flex items-center gap-3">
@@ -246,25 +246,49 @@
             </button>
         </div>
 
-        <div class="p-6 space-y-4">
-            <!-- Método de pago -->
-            <div>
-                <label for="payment-method" class="block text-xs font-bold uppercase tracking-wider text-mz-text-muted">Método de pago</label>
-                <select id="payment-method" name="payment_method" class="mz-select mt-1.5 h-11 text-sm font-semibold">
-                    <option value="cash">Efectivo</option>
-                    <option value="card">Tarjeta de débito / crédito</option>
-                    <option value="transfer">Transferencia bancaria</option>
-                    <option value="mixed">Mixto</option>
-                </select>
-            </div>
+        <div class="grid min-h-0 flex-1 gap-4 overflow-y-auto p-5 md:grid-cols-[minmax(0,1fr)_220px]">
+            <!-- Columna izquierda: flujo de pago y resumen -->
+            <div class="min-w-0 space-y-4">
+                <!-- Total a cobrar -->
+                <div class="rounded-2xl border border-mz-accent-primary/40 bg-gradient-to-br from-mz-accent-primary/20 via-mz-accent-primary/10 to-transparent p-4 text-center shadow-inner">
+                    <p class="text-xs font-bold uppercase tracking-widest text-mz-accent-primary">Total a liquidar</p>
+                    <p id="payment-total" class="mt-1 font-display text-5xl font-black tabular-nums text-mz-text-primary">$0.00</p>
+                </div>
 
-            <!-- Total a cobrar -->
-            <div class="rounded-2xl border border-mz-accent-primary/40 bg-gradient-to-br from-mz-accent-primary/20 via-mz-accent-primary/10 to-transparent p-4 text-center shadow-inner">
-                <p class="text-xs font-bold uppercase tracking-widest text-mz-accent-primary">Total a liquidar</p>
-                <p id="payment-total" class="mt-1 font-display text-4xl font-black tabular-nums text-mz-text-primary">$0.00</p>
-            </div>
+                <!-- Método de pago (iconos) + select oculto para el contrato con JS/backend -->
+                <div>
+                    <p class="mb-2 text-xs font-bold uppercase tracking-wider text-mz-text-muted">Método de pago</p>
+                    <div id="payment-method-buttons" role="group" aria-label="Método de pago" class="grid grid-cols-5 gap-2">
+                        <button type="button" data-payment-method="cash" aria-pressed="true" class="flex flex-col items-center gap-1 rounded-xl border border-mz-border-light bg-mz-bg-surface-2 px-2 py-2.5 text-[11px] font-bold text-mz-text-secondary transition-all hover:border-mz-accent-primary/50 hover:text-mz-text-primary active:scale-95 aria-pressed:border-mz-accent-primary aria-pressed:bg-mz-accent-primary/15 aria-pressed:text-mz-accent-primary">
+                            <x-icon name="banknotes" class="size-5" />
+                            Efectivo
+                        </button>
+                        <button type="button" data-payment-method="credit" aria-pressed="false" class="flex flex-col items-center gap-1 rounded-xl border border-mz-border-light bg-mz-bg-surface-2 px-2 py-2.5 text-[11px] font-bold text-mz-text-secondary transition-all hover:border-mz-accent-primary/50 hover:text-mz-text-primary active:scale-95 aria-pressed:border-mz-accent-primary aria-pressed:bg-mz-accent-primary/15 aria-pressed:text-mz-accent-primary">
+                            <x-icon name="receipt" class="size-5" />
+                            Crédito
+                        </button>
+                        <button type="button" data-payment-method="card" aria-pressed="false" class="flex flex-col items-center gap-1 rounded-xl border border-mz-border-light bg-mz-bg-surface-2 px-2 py-2.5 text-[11px] font-bold text-mz-text-secondary transition-all hover:border-mz-accent-primary/50 hover:text-mz-text-primary active:scale-95 aria-pressed:border-mz-accent-primary aria-pressed:bg-mz-accent-primary/15 aria-pressed:text-mz-accent-primary">
+                            <x-icon name="credit-card" class="size-5" />
+                            Tarjeta
+                        </button>
+                        <button type="button" data-payment-method="mixed" aria-pressed="false" class="flex flex-col items-center gap-1 rounded-xl border border-mz-border-light bg-mz-bg-surface-2 px-2 py-2.5 text-[11px] font-bold text-mz-text-secondary transition-all hover:border-mz-accent-primary/50 hover:text-mz-text-primary active:scale-95 aria-pressed:border-mz-accent-primary aria-pressed:bg-mz-accent-primary/15 aria-pressed:text-mz-accent-primary">
+                            <x-icon name="arrows-right-left" class="size-5" />
+                            Mixto
+                        </button>
+                        <button type="button" data-payment-method="transfer" aria-pressed="false" class="flex flex-col items-center gap-1 rounded-xl border border-mz-border-light bg-mz-bg-surface-2 px-2 py-2.5 text-[11px] font-bold text-mz-text-secondary transition-all hover:border-mz-accent-primary/50 hover:text-mz-text-primary active:scale-95 aria-pressed:border-mz-accent-primary aria-pressed:bg-mz-accent-primary/15 aria-pressed:text-mz-accent-primary">
+                            <x-icon name="building-library" class="size-5" />
+                            Transferencia
+                        </button>
+                    </div>
+                    <select id="payment-method" name="payment_method" class="sr-only" tabindex="-1" aria-hidden="true">
+                        <option value="cash">Efectivo</option>
+                        <option value="card">Tarjeta de débito / crédito</option>
+                        <option value="transfer">Transferencia bancaria</option>
+                        <option value="mixed">Mixto</option>
+                    </select>
+                </div>
 
-            <!-- Pago con / Monto recibido -->
+                <!-- Pago con / Monto recibido -->
             <div id="payment-amount-group" class="space-y-2">
                 <label for="payment-amount" class="block text-xs font-bold uppercase tracking-wider text-mz-text-muted">Pago con (Efectivo recibido)</label>
                 <div class="relative">
@@ -361,18 +385,48 @@
                 <span id="payment-change" class="font-display text-3xl font-black tabular-nums text-mz-text-primary">$0.00</span>
             </div>
 
-            <p id="payment-error" role="status" class="hidden rounded-xl bg-mz-error/15 border border-mz-error/30 p-3 text-xs font-bold text-mz-error text-center"></p>
-        </div>
+                <p id="payment-error" role="status" class="hidden rounded-xl bg-mz-error/15 border border-mz-error/30 p-3 text-xs font-bold text-mz-error text-center"></p>
 
-        <!-- Footer del Modal -->
-        <div class="flex flex-col-reverse gap-2 border-t border-mz-border-light/70 bg-mz-bg-surface-2/30 px-6 py-4 sm:flex-row sm:justify-end">
-            <button type="button" data-close-dialog="payment-dialog" class="inline-flex items-center justify-center rounded-xl border border-mz-border-light px-4 py-2.5 text-xs font-bold text-mz-text-secondary hover:bg-mz-bg-surface-2 hover:text-mz-text-primary transition-all active:scale-95">
-                Cancelar
-            </button>
-            <button type="button" id="payment-confirm" class="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-6 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-emerald-600/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed active:scale-95">
-                <x-icon name="check" class="size-4" />
-                Confirmar cobro
-            </button>
+                <!-- Notas de la venta (F4) -->
+                <div id="payment-notes-group" hidden class="space-y-1.5">
+                    <label for="payment-notes" class="block text-xs font-bold uppercase tracking-wider text-mz-text-muted">Notas de la venta (opcional)</label>
+                    <textarea id="payment-notes" maxlength="500" rows="2" placeholder="Ej. Entrega, referencia, datos del cliente…" class="mz-input w-full rounded-xl text-sm"></textarea>
+                </div>
+
+                <!-- Resumen compacto de productos del carrito -->
+                <div class="rounded-xl border border-mz-border-light/60 bg-mz-bg-surface-2/50 p-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <p class="text-xs font-bold uppercase tracking-wider text-mz-text-muted">Productos</p>
+                        <span class="text-[11px] font-semibold text-mz-text-muted">Se están cobrando</span>
+                    </div>
+                    <div id="payment-items-summary" class="mt-2 max-h-32 overflow-y-auto pr-1 text-sm"></div>
+                </div>
+            </div>
+
+            <!-- Columna derecha: acciones verticales y contador -->
+            <div class="flex flex-col gap-2 md:border-l md:border-mz-border-light md:pl-4">
+                <button type="button" id="payment-confirm" data-payment-action="print" class="flex w-full flex-col items-start gap-1 rounded-xl bg-emerald-700 px-4 py-3 text-left text-xs font-extrabold text-white shadow-lg shadow-emerald-600/20 transition-all hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 active:scale-95">
+                    <span class="rounded-md bg-black/20 px-1.5 py-0.5 font-mono text-[10px]">F1</span>
+                    Cobrar e Imprimir
+                </button>
+                <button type="button" id="payment-pay-skip" data-payment-action="skip" class="flex w-full flex-col items-start gap-1 rounded-xl border border-mz-accent-primary/40 bg-mz-accent-primary/10 px-4 py-3 text-left text-xs font-bold text-mz-accent-primary transition-all hover:bg-mz-accent-primary/20 disabled:cursor-not-allowed disabled:opacity-50 active:scale-95">
+                    <span class="rounded-md bg-mz-accent-primary/15 px-1.5 py-0.5 font-mono text-[10px]">F2</span>
+                    Cobrar sin imprimir
+                </button>
+                <button type="button" data-close-dialog="payment-dialog" data-payment-action="cancel" class="flex w-full flex-col items-start gap-1 rounded-xl border border-mz-border-light px-4 py-3 text-left text-xs font-bold text-mz-text-secondary transition-all hover:bg-mz-bg-surface-2 hover:text-mz-text-primary active:scale-95">
+                    <span class="rounded-md bg-mz-bg-surface-2 px-1.5 py-0.5 font-mono text-[10px]">ESC</span>
+                    Cancelar
+                </button>
+                <button type="button" id="payment-notes-toggle" data-payment-action="notes" class="flex w-full flex-col items-start gap-1 rounded-xl border border-mz-border-light px-4 py-3 text-left text-xs font-bold text-mz-text-secondary transition-all hover:bg-mz-bg-surface-2 hover:text-mz-text-primary active:scale-95">
+                    <span class="rounded-md bg-mz-bg-surface-2 px-1.5 py-0.5 font-mono text-[10px]">F4</span>
+                    Ingresar notas
+                </button>
+
+                <div class="mt-auto rounded-xl border border-mz-border-light/60 bg-mz-bg-surface-2/60 p-3 text-center">
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-mz-text-muted">Total de Artículos</p>
+                    <p id="payment-articles-count" class="mt-1 font-display text-3xl font-black tabular-nums text-mz-text-primary">0</p>
+                </div>
+            </div>
         </div>
     </dialog>
 

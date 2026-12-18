@@ -99,4 +99,21 @@ class PosPendingSalesTest extends TestCase
             ->assertSee('Tickets pendientes')
             ->assertSee('pendingList', false);
     }
+
+    public function test_charging_a_pending_sale_saves_optional_notes(): void
+    {
+        $cashier = $this->employee();
+        $sale = $this->pendingSale($cashier, 'PEND-NOTAS');
+
+        $this->actingAs($cashier)->postJson(route('pos.sales.charge', $sale), [
+            'notes' => str_repeat('a', 501),
+        ])->assertUnprocessable()->assertJsonValidationErrors('notes');
+
+        $this->actingAs($cashier)->postJson(route('pos.sales.charge', $sale), [
+            'payment_method' => 'cash',
+            'notes' => '  Entregar mañana  ',
+        ])->assertOk();
+
+        $this->assertSame('Entregar mañana', $sale->fresh()->notes);
+    }
 }

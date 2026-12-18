@@ -104,6 +104,34 @@ class Product extends Model
             ->withPivot('quantity');
     }
 
+    public function promotions(): HasMany
+    {
+        return $this->hasMany(ProductPromotion::class);
+    }
+
+    /**
+     * Active promotion price for the given quantity, if one covers it.
+     */
+    public function promotionPriceFor(int|float|string|null $quantity): ?float
+    {
+        if ($quantity === null) {
+            return null;
+        }
+
+        $quantityMilli = Quantity::milli($quantity);
+        $promotions = $this->relationLoaded('promotions')
+            ? $this->promotions
+            : $this->promotions()->active()->orderBy('min_qty')->get();
+
+        foreach ($promotions as $promotion) {
+            if ($promotion->is_active && $promotion->coversQuantityMilli($quantityMilli)) {
+                return $promotion->unitPrice();
+            }
+        }
+
+        return null;
+    }
+
     public function saleMode(): string
     {
         return $this->sale_mode ?? self::MODE_UNIT;

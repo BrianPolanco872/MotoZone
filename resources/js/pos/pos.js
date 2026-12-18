@@ -56,6 +56,14 @@ if (configElement) {
     const paymentCreditNewFields = document.getElementById('payment-credit-new-fields');
     const paymentCreditName = document.getElementById('payment-credit-name');
     const paymentCreditPhone = document.getElementById('payment-credit-phone');
+    const paymentSkipPrint = document.getElementById('payment-pay-skip');
+    const paymentNotesToggle = document.getElementById('payment-notes-toggle');
+    const paymentNotesGroup = document.getElementById('payment-notes-group');
+    const paymentNotes = document.getElementById('payment-notes');
+    const paymentItemsSummary = document.getElementById('payment-items-summary');
+    const paymentArticlesCount = document.getElementById('payment-articles-count');
+    const paymentMethodButtons = Array.from(document.querySelectorAll('[data-payment-method]'));
+    let activePaymentMethod = 'cash';
     let creditSearchVersion = 0;
     const cashDialog = document.getElementById('cash-dialog');
     const cashType = document.getElementById('cash-type');
@@ -606,11 +614,33 @@ if (configElement) {
         }
     };
 
-    // El precio base excluye el % ya aplicado, para que quitarlo o cambiarlo no acumule descuentos.
-    const undiscountedPrice = (item) => round(item.manual_price ?? (item.wholesale ? item.wholesale_price : null) ?? item.price ?? item.unit_price);
+    // Precio base sin el % ya aplicado, para que quitarlo o cambiarlo no acumule descuentos.
+    // Precedencia: precio manual > promoción vigente por cantidad > mayoreo > catálogo.
+    const promoMilli = (value) => Math.round((Number(value) || 0) * 1000);
+    const promotionFor = (item) => {
+        if (!item || item.is_custom || !Array.isArray(item.promotions)) {
+            return null;
+        }
+        const quantity = promoMilli(item.quantity);
+        return item.promotions.find((promotion) => (
+            promoMilli(promotion.min_qty) <= quantity && quantity <= promoMilli(promotion.max_qty)
+        )) ?? null;
+    };
+    const promotionPrice = (item) => {
+        const promotion = promotionFor(item);
+        return promotion ? round(promotion.unit_price) : null;
+    };
+    const undiscountedPrice = (item) => round(item.manual_price ?? promotionPrice(item) ?? (item.wholesale ? item.wholesale_price : null) ?? item.price ?? item.unit_price);
     const basePrice = (item) => item.discount_percent > 0 && item.discount_percent < 100
         ? round(item.unit_price / (1 - item.discount_percent / 100))
         : undiscountedPrice(item);
+    const syncItemPrice = (item) => {
+        if (!item || item.manual_price !== null) {
+            return;
+        }
+        const base = round(promotionPrice(item) ?? (item.wholesale ? item.wholesale_price : null) ?? item.price ?? item.unit_price);
+        item.unit_price = item.discount_percent ? round(base * (1 - item.discount_percent / 100)) : base;
+    };
 
     const discountEligible = (item) => Boolean(item) && !item.is_custom && pendingSaleId === null;
     const canSelectDiscount = (item) => permissions.discount && discountEligible(item);
@@ -704,6 +734,10 @@ if (configElement) {
             row.tabIndex = 0;
             const locked = pendingSaleId !== null;
             const originalPrice = basePrice(item);
+            const activePromotion = item.manual_price === null ? promotionFor(item) : null;
+            const promoBadge = activePromotion
+                ? `<span class="mt-1 block text-[11px] font-bold text-mz-accent-primary" title="${escapeHtml(activePromotion.name)}">Promo</span>`
+                : '';
             const discountBadge = item.discount_percent
                 ? `<span class="mt-1 block text-[11px] font-bold text-mz-success">-${formatPercent(item.discount_percent)}% Mayoreo</span><span class="block text-[10px] text-mz-text-muted line-through">${formatMoney(originalPrice)}</span>`
                 : '';
@@ -729,7 +763,7 @@ if (configElement) {
                 <td class="min-w-36 max-w-48 break-all px-4 py-3 align-middle font-mono text-xs text-mz-text-muted">${escapeHtml(item.barcode || item.barcode2 || item.sku || 'S/C')}</td>
                 <td class="min-w-72 max-w-sm whitespace-normal break-words px-4 py-3 align-middle font-semibold leading-relaxed text-mz-text-primary">${escapeHtml(item.name)}</td>
                 <td class="min-w-40 max-w-56 whitespace-normal break-words px-4 py-3 align-middle text-mz-text-secondary">${escapeHtml(item.category_name || '-')}</td>
-                <td class="min-w-32 whitespace-nowrap px-4 py-3 align-middle text-right">${priceControl}${discountBadge}${item.sale_mode === 'bulk' ? '<span class="block text-[11px] text-mz-text-muted">por unidad</span>' : ''}</td>
+                <td class="min-w-32 whitespace-nowrap px-4 py-3 align-middle text-right">${priceControl}${promoBadge}${discountBadge}${item.sale_mode === 'bulk' ? '<span class="block text-[11px] text-mz-text-muted">por unidad</span>' : ''}</td>
                 <td class="whitespace-nowrap px-4 py-3 align-middle text-center">${quantityControl}</td>
                 <td data-line-total class="min-w-32 whitespace-nowrap px-4 py-3 align-middle text-right font-bold tabular-nums text-mz-text-primary font-display text-base">${formatMoney(lineTotal(item))}</td>
                 <td class="min-w-32 whitespace-nowrap px-4 py-3 align-middle text-right text-sm">
@@ -809,6 +843,7 @@ if (configElement) {
                 store_2_stock: product.store_2_stock ?? null,
                 price: round(product.price),
                 wholesale_price: product.wholesale_price === null ? null : round(product.wholesale_price),
+                promotions: Array.isArray(product.promotions) ? product.promotions : [],
                 unit_price: priceFor(product),
                 manual_price: null,
                 wholesale: false,
@@ -823,6 +858,7 @@ if (configElement) {
             });
         }
 
+        syncItemPrice(existing ?? items[items.length - 1]);
         renderCart();
         searchInput.value = '';
         closeSearch();
@@ -1111,8 +1147,7 @@ if (configElement) {
         }
 
         item.wholesale = enabled;
-        const base = enabled ? round(item.wholesale_price) : round(item.price);
-        item.unit_price = item.discount_percent ? round(base * (1 - item.discount_percent / 100)) : base;
+        syncItemPrice(item);
         syncWholesaleToggle();
         renderCart();
     };
@@ -1280,6 +1315,63 @@ if (configElement) {
         resetCreditCustomer();
     };
 
+    const paymentMethodTotal = () => pendingSaleId !== null ? Number(paymentTotal.dataset.total || 0) : totals().total;
+
+    const syncPaymentMethodButtons = () => {
+        for (const button of paymentMethodButtons) {
+            button.setAttribute('aria-pressed', String(button.dataset.paymentMethod === activePaymentMethod));
+        }
+    };
+
+    const selectPaymentMethod = (key) => {
+        if (!['cash', 'credit', 'card', 'mixed', 'transfer'].includes(key)) {
+            return;
+        }
+
+        if (key === 'credit') {
+            if (activePaymentMethod === 'credit' && paymentMethod.value === 'mixed') {
+                return;
+            }
+            resetMixedPayment();
+            mixedAmountInputs.credit.value = paymentMethodTotal().toFixed(2);
+            paymentMethod.value = 'mixed';
+            activePaymentMethod = 'credit';
+        } else {
+            if (key === 'mixed' && activePaymentMethod === 'credit') {
+                resetMixedPayment();
+            }
+            paymentMethod.value = key;
+            activePaymentMethod = key;
+        }
+
+        syncPaymentMethodButtons();
+        updateChange();
+    };
+
+    const renderPaymentItems = () => {
+        if (paymentArticlesCount) {
+            paymentArticlesCount.textContent = formatQuantity(
+                items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0),
+            );
+        }
+
+        if (paymentItemsSummary) {
+            paymentItemsSummary.innerHTML = items.map((item) => `
+                <div class="flex items-center justify-between gap-3 border-b border-mz-border-light/60 py-1.5 last:border-0">
+                    <span class="truncate text-xs font-medium text-mz-text-primary">${escapeHtml(item.name ?? item.custom_name ?? 'Producto')}</span>
+                    <span class="shrink-0 text-xs font-bold tabular-nums text-mz-text-muted">× ${escapeHtml(formatQuantity(item.quantity))}</span>
+                </div>
+            `).join('');
+        }
+    };
+
+    const openPaymentNotes = () => {
+        if (paymentNotesGroup) {
+            paymentNotesGroup.hidden = false;
+        }
+        paymentNotes?.focus();
+    };
+
     const resetSale = () => {
         items = [];
         pendingSaleId = null;
@@ -1287,6 +1379,14 @@ if (configElement) {
         idempotencyKey = uuid();
         if (paymentMethod) {
             paymentMethod.value = 'cash';
+        }
+        activePaymentMethod = 'cash';
+        syncPaymentMethodButtons();
+        if (paymentNotes) {
+            paymentNotes.value = '';
+        }
+        if (paymentNotesGroup) {
+            paymentNotesGroup.hidden = true;
         }
         resetMixedPayment();
         cancelCustomDiscount();
@@ -1299,9 +1399,12 @@ if (configElement) {
         searchInput.focus();
     };
 
+    const currentNote = () => paymentNotes?.value.trim() || '';
+
     const buildPayload = (status, payment = { amount_paid: 0, payment_method: paymentMethod?.value || 'cash' }) => ({
         status,
         ...payment,
+        ...(currentNote() && { notes: currentNote() }),
         idempotency_key: idempotencyKey,
         items: items.map((item) => ({
             product_id: item.product_id,
@@ -1347,7 +1450,7 @@ if (configElement) {
         return data;
     };
 
-    const submitSale = async (payment) => {
+    const submitSale = async (payment, { print = false } = {}) => {
         if (submitting) {
             return;
         }
@@ -1359,16 +1462,21 @@ if (configElement) {
 
         submitting = true;
         paymentConfirm.disabled = true;
+        if (paymentSkipPrint) {
+            paymentSkipPrint.disabled = true;
+        }
         let failure;
 
         try {
+            const note = currentNote();
             const data = pendingSaleId !== null
-                ? await postJson(config.routes.charge.replace('__SALE__', pendingSaleId), payment)
+                ? await postJson(config.routes.charge.replace('__SALE__', pendingSaleId), note ? { ...payment, notes: note } : payment)
                 : await postJson(config.routes.store, buildPayload('paid', payment));
 
             paymentDialog.close();
 
             if (data?.sale) {
+                const saleId = data.sale.id;
                 lastSale = data.sale;
                 renderLastSale();
 
@@ -1390,6 +1498,14 @@ if (configElement) {
                 }
 
                 resetSale();
+
+                if (print && saleId) {
+                    try {
+                        printTicketById(saleId);
+                    } catch (error) {
+                        // La venta ya quedó cobrada; un fallo de impresión no debe bloquear el POS.
+                    }
+                }
             } else if (data?.redirect) {
                 window.location.href = data.redirect;
             }
@@ -1402,6 +1518,9 @@ if (configElement) {
                 updateChange();
             } else {
                 paymentConfirm.disabled = false;
+                if (paymentSkipPrint) {
+                    paymentSkipPrint.disabled = false;
+                }
             }
         }
 
@@ -1512,7 +1631,23 @@ if (configElement) {
         paymentError.classList.toggle('hidden', !error);
         paymentError.textContent = error || '';
         paymentConfirm.disabled = !payment || submitting;
+        if (paymentSkipPrint) {
+            paymentSkipPrint.disabled = !payment || submitting;
+        }
         return payment;
+    };
+
+    const confirmPayment = async (print = false) => {
+        if (submitting) {
+            return;
+        }
+
+        const payment = updateChange();
+        if (!payment || paymentConfirm.disabled) {
+            return;
+        }
+
+        await submitSale(payment, { print });
     };
 
     const searchCreditCustomers = async (event) => {
@@ -1577,16 +1712,26 @@ if (configElement) {
         paymentTotal.dataset.total = String(total);
         paymentAmount.value = total.toFixed(2);
         paymentError.classList.add('hidden');
+        if (paymentMethod?.value !== 'mixed' || activePaymentMethod !== 'credit') {
+            activePaymentMethod = paymentMethod?.value || 'cash';
+        }
+        syncPaymentMethodButtons();
+        renderPaymentItems();
         updateChange();
 
         paymentDialog.showModal();
         if (paymentMethod?.value === 'mixed') {
-            mixedAmountInputs.cash.focus();
+            if (activePaymentMethod === 'credit' && !paymentCreditFields.hidden) {
+                paymentCreditQuery.focus();
+            } else {
+                mixedAmountInputs.cash.focus();
+            }
         } else if (!paymentMethod || paymentMethod.value === 'cash') {
             paymentAmount.focus();
             paymentAmount.select();
         } else {
-            paymentMethod.focus();
+            const activeButton = paymentMethodButtons.find((button) => button.dataset.paymentMethod === activePaymentMethod);
+            (activeButton ?? paymentMethod).focus();
         }
     };
 
@@ -1616,6 +1761,7 @@ if (configElement) {
         barcode: item.barcode,
         price: Number(item.unit_price),
         wholesale_price: null,
+        promotions: [],
         unit_price: Number(item.unit_price),
         manual_price: null,
         discount_percent: item.discount_percent == null ? null : Number(item.discount_percent),
@@ -1642,6 +1788,8 @@ if (configElement) {
             if (paymentMethod) {
                 paymentMethod.value = sale.payment_method || 'cash';
             }
+            activePaymentMethod = paymentMethod?.value || 'cash';
+            syncPaymentMethodButtons();
             pendingBanner.classList.remove('hidden');
             renderCart();
             openPayment();
@@ -1960,6 +2108,8 @@ if (configElement) {
 
             item.quantity = quantity;
             input.value = String(quantity);
+            syncItemPrice(item);
+            renderCart();
         }
 
         if (input.dataset.action === 'price') {
@@ -2292,14 +2442,29 @@ if (configElement) {
 
     document.getElementById('pos-print-ticket')?.addEventListener('click', () => printTicketById(lastSale?.id));
 
-    paymentConfirm?.addEventListener('click', () => {
-        const payment = updateChange();
+    paymentConfirm?.addEventListener('click', () => confirmPayment(true));
+    paymentSkipPrint?.addEventListener('click', () => confirmPayment(false));
+    paymentNotesToggle?.addEventListener('click', openPaymentNotes);
 
-        if (paymentConfirm.disabled) {
+    for (const button of paymentMethodButtons) {
+        button.addEventListener('click', () => selectPaymentMethod(button.dataset.paymentMethod));
+    }
+
+    paymentDialog?.addEventListener('keydown', async (event) => {
+        if (event.defaultPrevented) {
             return;
         }
 
-        submitSale(payment);
+        if (event.key === 'F1') {
+            event.preventDefault();
+            await confirmPayment(true);
+        } else if (event.key === 'F2') {
+            event.preventDefault();
+            await confirmPayment(false);
+        } else if (event.key === 'F4') {
+            event.preventDefault();
+            openPaymentNotes();
+        }
     });
 
     document.querySelectorAll('[data-close-dialog]').forEach((button) => {
@@ -2575,8 +2740,13 @@ if (configElement) {
         }
     });
 
-    paymentMethod?.addEventListener('change', updateChange);
+    paymentMethod?.addEventListener('change', () => {
+        activePaymentMethod = paymentMethod.value;
+        syncPaymentMethodButtons();
+        updateChange();
+    });
 
+    syncPaymentMethodButtons();
     renderLastSale();
     renderCart();
     refreshPendingSales().catch(() => {});

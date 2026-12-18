@@ -12,13 +12,15 @@ class PricingService
      *
      * @return array{unit_price: float, overridden: bool, wholesale: bool}
      */
-    public function resolveUnitPrice(Product $product, User $user, bool $wholesale = false, ?float $requestedPrice = null): array
+    public function resolveUnitPrice(Product $product, User $user, bool $wholesale = false, ?float $requestedPrice = null, int|float|string|null $quantity = null): array
     {
         $catalogPrice = (float) $product->price;
         $wholesalePrice = $product->wholesalePrice();
+        $promotionPrice = $product->promotionPriceFor($quantity);
 
         $useWholesale = $wholesale && $wholesalePrice !== null && $user->can('pos.wholesale');
-        $defaultPrice = $useWholesale ? $wholesalePrice : $catalogPrice;
+        // Precedencia: precio manual autorizado > promoción vigente > mayoreo > catálogo.
+        $defaultPrice = $promotionPrice ?? ($useWholesale ? $wholesalePrice : $catalogPrice);
 
         if ($requestedPrice !== null && $user->can('pos.price.edit')) {
             $requestedPrice = round($requestedPrice, 2);

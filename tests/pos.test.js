@@ -120,6 +120,7 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
             querySelectorAll() { return []; },
             matches(selector) { return selector === '[data-product-thumbnail]' && this.dataset.productThumbnail !== undefined; },
             setAttribute(name, value) { this[name] = value; },
+            getAttribute(name) { return this[name] ?? null; },
             focus() { document.activeElement = this; },
             select() {}, reset() {},
             setAttribute(name, value) { this[name] = value; },
@@ -141,6 +142,7 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
          + 'payment-mixed payment-remaining payment-credit-fields payment-credit-search-panel payment-credit-search-form '
          + 'payment-credit-query payment-credit-search-status payment-credit-matches payment-credit-customer payment-credit-new '
          + 'payment-credit-new-fields payment-credit-name payment-credit-phone '
+         + 'payment-pay-skip payment-notes-toggle payment-notes-group payment-notes payment-items-summary payment-articles-count '
         + 'custom-product-dialog custom-product-form custom-product-name custom-product-price custom-product-quantity '
         + 'custom-product-error pos-charge pos-pending pos-new-sale pos-clear '
         + 'bulk-dialog bulk-form bulk-close-btn bulk-name bulk-price bulk-stock-info bulk-available-stock bulk-quantity bulk-amount bulk-total bulk-error bulk-cancel bulk-accept '
@@ -232,6 +234,13 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
     get('product-image-error').hidden = true;
     get('payment-method').tagName = 'SELECT';
     get('payment-method').value = 'cash';
+    get('payment-notes').tagName = 'TEXTAREA';
+    get('payment-notes-group').hidden = true;
+    const paymentMethodButtons = ['cash', 'credit', 'card', 'mixed', 'transfer'].map((method) => {
+        const button = Object.assign(element('BUTTON'), { dataset: { paymentMethod: method } });
+        button.setAttribute('aria-pressed', method === 'cash' ? 'true' : 'false');
+        return button;
+    });
     for (const method of ['cash', 'card', 'transfer', 'credit']) {
         elements.set(`payment-mixed-${method}`, Object.assign(element('INPUT'), { value: '0.00' }));
     }
@@ -258,6 +267,7 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
             if (selector === '[data-cash-open]') return [cashIn, cashOut];
             if (selector === '[data-add-product]') return frequentButtons;
             if (selector === '[data-close-dialog]') return [get('bulk-cancel'), get('product-image-close')];
+            if (selector === '[data-payment-method]') return paymentMethodButtons;
             return [];
         },
     });
@@ -304,6 +314,10 @@ async function pos({ pending = null, ticket = null, lastSale = null, daySales = 
     await setImmediate();
     return {
         get, requests, creditQueries, confirmations, printRequests, document, element, exact, frequentButtons, moreButton, resultStatus,
+        paymentMethodButtons,
+        paymentMethodButton(method) {
+            return paymentMethodButtons.find((button) => button.dataset.paymentMethod === method);
+        },
         async paymentMethod(method) {
             get('payment-method').value = method;
             await get('payment-method').emit('change');
@@ -1656,4 +1670,187 @@ test('cart items support ArrowDown and ArrowUp navigation when search results ar
     qtyInput.dataset = { action: 'quantity', index: '0' };
     const qtyKey = await ui.key('ArrowDown', qtyInput);
     assert.equal(qtyKey.defaultPrevented, undefined);
+});
+
+test('the payment modal renders five method buttons, the summary and keeps the method select contract', async () => {
+    const view = readFileSync(new URL('../resources/views/pos/index.blade.php', import.meta.url), 'utf8');
+    for (const method of ['cash', 'credit', 'card', 'mixed', 'transfer']) {
+        assert.match(view, new RegExp(`data-payment-method="${method}"`));
+    }
+    assert.match(view, /id="payment-method"/);
+    assert.match(view, /id="payment-notes"/);
+    assert.match(view, /maxlength="500"/);
+    assert.match(view, /id="payment-items-summary"/);
+    assert.match(view, /id="payment-articles-count"/);
+
+    const ui = await pos();
+    await ui.scan();
+    await ui.get('pos-charge').click();
+    assert.match(ui.get('payment-items-summary').innerHTML, /Aceite/);
+    assert.equal(ui.get('payment-articles-count').textContent, '1');
+
+    await ui.paymentMethodButton('card').click();
+    assert.equal(ui.get('payment-method').value, 'card');
+    assert.equal(ui.paymentMethodButton('card').getAttribute('aria-pressed'), 'true');
+    assert.equal(ui.paymentMethodButton('cash').getAttribute('aria-pressed'), 'false');
+});
+
+test('the credit icon maps to mixed, fills the total in credit and shows the customer fields', async () => {
+    const ui = await pos();
+    await ui.scan();
+    await ui.get('pos-charge').click();
+    await ui.paymentMethodButton('credit').click();
+
+    assert.equal(ui.get('payment-method').value, 'mixed');
+    assert.equal(ui.paymentMethodButton('credit').getAttribute('aria-pressed'), 'true');
+    assert.equal(ui.get('payment-mixed-credit').value, '100.00');
+    for (const method of ['cash', 'card', 'transfer']) {
+        assert.equal(ui.get(`payment-mixed-${method}`).value, '0.00');
+    }
+    assert.equal(ui.get('payment-credit-fields').hidden, false);
+    assert.equal(ui.get('payment-confirm').disabled, true);
+
+    ui.get('payment-credit-new').checked = true;
+    await ui.get('payment-credit-new').emit('change');
+    ui.get('payment-credit-name').value = 'Cliente crédito';
+    await ui.get('payment-credit-name').emit('input');
+    assert.equal(ui.get('payment-confirm').disabled, false);
+    await ui.get('payment-confirm').click();
+
+    const [{ payload }] = ui.requests;
+    assert.equal(payload.payment_method, 'mixed');
+    assert.deepEqual(payload.payment_breakdown, { cash: '0.00', card: '0.00', transfer: '0.00', credit: '100.00' });
+    assert.equal(payload.customer_name, 'Cliente crédito');
+});
+
+test('F4 reveals and focuses notes and sends the note on new and pending charges', async () => {
+    const ui = await pos();
+    await ui.scan();
+    await ui.get('pos-charge').click();
+    assert.equal(ui.get('payment-notes-group').hidden, true);
+
+    const f4 = await ui.get('payment-dialog').emit('keydown', { key: 'F4' });
+    assert.equal(f4.defaultPrevented, true);
+    assert.equal(ui.get('payment-notes-group').hidden, false);
+    assert.equal(ui.document.activeElement, ui.get('payment-notes'));
+
+    ui.get('payment-notes').value = ' Entregar mañana ';
+    await ui.get('payment-confirm').click();
+    assert.equal(ui.requests[0].payload.notes, 'Entregar mañana');
+
+    const pending = await pos({ pending: {
+        id: 41, total: '100.00', payment_method: 'cash',
+        items: [{ product_id: 7, name: 'Aceite', unit_price: 100, quantity: 1, tax_rate: 0 }],
+    } });
+    await pending.get('payment-dialog').emit('keydown', { key: 'F4' });
+    pending.get('payment-notes').value = 'Nota pendiente';
+    await pending.get('payment-confirm').click();
+    assert.equal(pending.requests[0].url, '/sale/41/charge');
+    assert.equal(pending.requests[0].payload.notes, 'Nota pendiente');
+});
+
+test('F1 charges and prints the saved sale while F2 charges without printing', async () => {
+    const printed = await pos();
+    await printed.scan();
+    await printed.get('pos-charge').click();
+    const f1 = await printed.get('payment-dialog').emit('keydown', { key: 'F1' });
+    assert.equal(f1.defaultPrevented, true);
+    assert.equal(printed.requests.length, 1);
+    assert.equal(printed.requests[0].url, '/store');
+    assert.deepEqual(printed.printRequests.map(({ url }) => url), ['/ticket/42']);
+
+    const skipped = await pos();
+    await skipped.scan();
+    await skipped.get('pos-charge').click();
+    const f2 = await skipped.get('payment-dialog').emit('keydown', { key: 'F2' });
+    assert.equal(f2.defaultPrevented, true);
+    assert.equal(skipped.requests.length, 1);
+    assert.deepEqual(skipped.printRequests, []);
+
+    const noPermission = await pos({ canPrint: false });
+    await noPermission.scan();
+    await noPermission.get('pos-charge').click();
+    await noPermission.get('payment-confirm').click();
+    assert.equal(noPermission.requests.length, 1);
+    assert.deepEqual(noPermission.printRequests, []);
+});
+
+test('quantity promotions override wholesale and revert outside the range with a Promo badge', async () => {
+    const product = {
+        id: 7, name: 'Aceite', price: 100, wholesale_price: 80, tax_rate: 0, track_inventory: false, sale_mode: 'unit',
+        promotions: [{ name: 'Mayoreo 3+', min_qty: 3, max_qty: 5, unit_price: 70 }],
+    };
+    const ui = await pos({ products: [product] });
+    await ui.scan();
+    assert.equal(ui.get('pos-total').textContent, '$100.00');
+    assert.doesNotMatch(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+
+    await ui.selectCartRow(0);
+    ui.get('pos-wholesale').checked = true;
+    await ui.get('pos-wholesale').emit('change');
+    assert.equal(ui.get('pos-total').textContent, '$80.00');
+
+    await ui.editQuantity(3);
+    assert.equal(ui.get('pos-total').textContent, '$210.00');
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+
+    await ui.editQuantity(6);
+    assert.equal(ui.get('pos-total').textContent, '$480.00');
+    assert.doesNotMatch(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+    assert.equal(ui.get('pos-wholesale').checked, true);
+
+    await ui.editQuantity(4);
+    assert.equal(ui.get('pos-total').textContent, '$280.00');
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+
+    await ui.get('pos-pending').click();
+    assert.equal(ui.requests[0].payload.items[0].unit_price, null);
+    assert.equal(ui.requests[0].payload.items[0].quantity, 4);
+});
+
+test('promotion applies when readding reaches the range and stacks selective discount over promo price', async () => {
+    const product = {
+        id: 7, name: 'Aceite', price: 100, wholesale_price: null, tax_rate: 0, track_inventory: false, sale_mode: 'unit',
+        promotions: [{ name: 'Pareja', min_qty: 2, max_qty: 4, unit_price: 70 }],
+    };
+    const ui = await pos({ products: [product] });
+    await ui.scan();
+    assert.equal(ui.get('pos-total').textContent, '$100.00');
+    await ui.scan();
+    assert.equal(ui.get('pos-total').textContent, '$140.00');
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+
+    await ui.selectDiscount(0);
+    await ui.chooseDiscount('10');
+    assert.equal(ui.get('pos-total').textContent, '$126.00');
+
+    await ui.editQuantity(5);
+    assert.equal(ui.get('pos-total').textContent, '$450.00');
+    assert.doesNotMatch(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /-10% Mayoreo/);
+});
+
+test('promotion applies to fractional bulk quantity range and manual price overrides it', async () => {
+    const bulk = {
+        id: 8, name: 'Aceite granel', sale_mode: 'bulk', price: 100, wholesale_price: null, tax_rate: 0,
+        track_inventory: true, stock: 10,
+        promotions: [{ name: 'Granel 1.5 a 2.5', min_qty: 1.5, max_qty: 2.5, unit_price: 60 }],
+    };
+    const ui = await pos({ products: [bulk] });
+    await ui.scan();
+    await ui.bulk(2);
+    assert.equal(ui.get('pos-total').textContent, '$120.00');
+    assert.match(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+
+    await ui.editQuantity(1.25);
+    assert.equal(ui.get('pos-total').textContent, '$125.00');
+    assert.doesNotMatch(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
+
+    await ui.editQuantity(2);
+    const price = ui.element('INPUT');
+    price.dataset = { action: 'price', index: '0' };
+    price.value = '55';
+    await ui.get('pos-cart-body').emit('change', { target: price });
+    assert.equal(ui.get('pos-total').textContent, '$110.00');
+    assert.doesNotMatch(ui.get('pos-cart-body').children[0].innerHTML, /Promo/);
 });

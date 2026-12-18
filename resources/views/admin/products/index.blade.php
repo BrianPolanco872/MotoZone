@@ -4,6 +4,8 @@
 @section('subtitle', 'Inventario y precios de productos')
 
 @section('content')
+    @include('admin.products.partials.back-to-origin')
+
     @if (session('error'))
         <x-alert variant="error">{{ session('error') }}</x-alert>
     @endif

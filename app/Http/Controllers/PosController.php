@@ -75,7 +75,7 @@ class PosController extends Controller
         }
 
         $products = Product::query()
-            ->with(['kitItems', 'category'])
+            ->with(['kitItems', 'category', 'promotions' => fn ($query) => $query->active()->orderBy('min_qty')])
             ->active()
             ->searchExactCodes($term, namePrefixOnly: true)
             ->orderBy('name')
@@ -152,7 +152,7 @@ class PosController extends Controller
             ->pluck('product_id');
 
         $products = Product::query()
-            ->with(['kitItems', 'category'])
+            ->with(['kitItems', 'category', 'promotions' => fn ($query) => $query->active()->orderBy('min_qty')])
             ->active()
             ->whereIn('id', $ids)
             ->get()
@@ -161,7 +161,13 @@ class PosController extends Controller
         $ordered = $ids->map(fn ($id) => $products->get($id))->filter()->values();
 
         if ($ordered->isEmpty()) {
-            $ordered = Product::query()->with(['kitItems', 'category'])->active()->featured()->orderBy('name')->limit(8)->get();
+            $ordered = Product::query()
+                ->with(['kitItems', 'category', 'promotions' => fn ($query) => $query->active()->orderBy('min_qty')])
+                ->active()
+                ->featured()
+                ->orderBy('name')
+                ->limit(8)
+                ->get();
         }
 
         return $ordered->map(fn (Product $product): array => $this->productPayload($product))->all();
@@ -173,6 +179,7 @@ class PosController extends Controller
     private function productPayload(Product $product): array
     {
         $availableStock = $product->availableStock();
+        $product->loadMissing(['promotions' => fn ($query) => $query->active()->orderBy('min_qty')]);
 
         return [
             'id' => $product->id,
@@ -182,6 +189,15 @@ class PosController extends Controller
             'barcode2' => $product->barcode2,
             'price' => (float) $product->price,
             'wholesale_price' => $product->wholesalePrice(),
+            'promotions' => $product->promotions
+                ->map(fn ($promotion): array => [
+                    'name' => $promotion->name,
+                    'min_qty' => (float) $promotion->min_qty,
+                    'max_qty' => (float) $promotion->max_qty,
+                    'unit_price' => $promotion->unitPrice(),
+                ])
+                ->values()
+                ->all(),
             'tax_rate' => (float) $product->tax_rate,
             'sale_mode' => $product->saleMode(),
             'kit_deduct_components' => (bool) $product->kit_deduct_components,

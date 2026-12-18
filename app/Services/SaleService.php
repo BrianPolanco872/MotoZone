@@ -158,6 +158,7 @@ class SaleService
                 'change_amount' => round($paid - $total, 2),
                 'paid_at' => $chargedAt,
                 'payment_method' => $paymentMethod ?? $sale->payment_method,
+                ...(isset($data['notes']) && trim((string) $data['notes']) !== '' ? ['notes' => trim((string) $data['notes'])] : []),
                 ...($payment === null ? [] : [...$payment, 'charged_by' => $user->id]),
             ]);
 
@@ -431,6 +432,8 @@ class SaleService
                 throw ValidationException::withMessages(['items' => 'Uno de los productos ya no existe.']);
             }
 
+            $product->loadMissing(['promotions' => fn ($query) => $query->where('is_active', true)]);
+
             if (! $product->is_active) {
                 throw ValidationException::withMessages(['items' => "El producto «{$product->name}» no está disponible."]);
             }
@@ -473,8 +476,9 @@ class SaleService
                 $user,
                 (bool) ($item['wholesale'] ?? false),
                 $item['unit_price'] ?? null,
+                $item['quantity'],
             );
-            // El % se aplica sobre la base activa autorizada: manual, mayoreo o catálogo.
+            // El % se aplica sobre la base activa autorizada: manual, promoción, mayoreo o catálogo.
             $unitPrice = $discountPercent !== null
                 ? $this->pricing->applyDiscount((float) $pricing['unit_price'], $discountPercent)
                 : $pricing['unit_price'];

@@ -18,7 +18,7 @@ class ProductRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return $this->user()?->can('admin.products.manage') ?? false;
+        return $this->user()?->canAny(['pos.access', 'admin.products.manage']) ?? false;
     }
 
     protected function prepareForValidation(): void
